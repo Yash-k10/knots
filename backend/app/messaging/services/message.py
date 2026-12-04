@@ -235,37 +235,43 @@ class MessagingService:
     async def get_user_conversations(
         self, user_id: int, skip: int = 0, limit: int = 50
     ) -> list[ConversationResponse]:
-        """Get all conversations for a user with last message & unread count."""
+        """Get all conversations for a user with last message & unread count in batch queries."""
         conversations = await self.conversation_repo.get_user_conversations(
             user_id, skip=skip, limit=limit
         )
+        if not conversations:
+            return []
 
-        import asyncio
+        conv_ids = [c.id for c in conversations]
+        latest_map = await self.message_repo.get_latest_messages_for_conversations(
+            conv_ids
+        )
+        unread_map = await self.message_repo.get_unread_counts_by_conversation(
+            user_id, conv_ids
+        )
 
-        async def _enrich_conv(conv) -> ConversationResponse:
-            last_msg, unread = await asyncio.gather(
-                self.message_repo.get_latest_message_for_conversation(conv.id),
-                self.message_repo.get_unread_count(user_id, conversation_id=conv.id),
-            )
-
+        response_list: list[ConversationResponse] = []
+        for conv in conversations:
             participants_resp = [
                 ConversationParticipantResponse.from_orm(p) for p in conv.participants
             ]
+            last_msg = latest_map.get(conv.id)
             last_msg_resp = MessageResponse.from_orm(last_msg) if last_msg else None
 
-            return ConversationResponse(
-                id=conv.id,
-                is_group=conv.is_group,
-                name=conv.name,
-                created_at=conv.created_at,
-                updated_at=conv.updated_at,
-                participants=participants_resp,
-                last_message=last_msg_resp,
-                unread_count=unread,
+            response_list.append(
+                ConversationResponse(
+                    id=conv.id,
+                    is_group=conv.is_group,
+                    name=conv.name,
+                    created_at=conv.created_at,
+                    updated_at=conv.updated_at,
+                    participants=participants_resp,
+                    last_message=last_msg_resp,
+                    unread_count=unread_map.get(conv.id, 0),
+                )
             )
 
-        response_list = await asyncio.gather(*[_enrich_conv(c) for c in conversations])
-        return list(response_list)
+        return response_list
 
     async def get_conversation_messages(
         self, user_id: int, conversation_id: int, skip: int = 0, limit: int = 50

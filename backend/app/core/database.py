@@ -18,7 +18,7 @@ if settings.DATABASE_URL.startswith("sqlite"):
         "check_same_thread": False,
     }
 else:
-    engine_args["pool_size"] = 20
+    engine_args["pool_size"] = 10
     engine_args["max_overflow"] = 10
     engine_args["pool_pre_ping"] = True
     engine_args["pool_recycle"] = 1800

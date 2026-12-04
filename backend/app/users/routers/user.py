@@ -16,8 +16,11 @@ router = APIRouter(prefix="/users", tags=["Users"])
 @router.post("", response_model=APIResponse[UserResponse])
 async def create_user(payload: UserCreate, db: AsyncSession = Depends(get_db)):
     """Register a new user in the platform."""
+    from app.core.cache import dept_cache
+
     service = UserService(db)
     user = await service.create_user(payload)
+    dept_cache.clear()
     return APIResponse(message="User registered successfully", data=user)
 
 
@@ -70,19 +73,30 @@ async def list_users(
     db: AsyncSession = Depends(get_db),
 ):
     """Retrieve a paginated list of users with departmental isolation for Controllers."""
+    from app.core.cache import dept_cache
+
+    is_viewer_superadmin = bool(
+        current_user.role and current_user.role.name == "Super Admin"
+    )
+    role_name = current_user.role.name.lower().strip() if current_user.role else ""
+    dept_target = (
+        (current_user.profile.department or "").strip().lower()
+        if role_name == "controller" and current_user.profile
+        else (department.strip().lower() if department else "")
+    )
+    cache_key = (
+        f"users_list:{skip}:{limit}:{is_viewer_superadmin}:{role_name}:{dept_target}"
+    )
+    cached = dept_cache.get(cache_key)
+    if cached is not None:
+        return APIResponse(data=cached)
+
     service = UserService(db)
     users = await service.list_users(skip=skip, limit=limit)
-    is_viewer_superadmin = current_user.role and current_user.role.name == "Super Admin"
     if not is_viewer_superadmin:
         users = [u for u in users if not (u.role and u.role.name == "Super Admin")]
 
-    role_name = current_user.role.name.lower().strip() if current_user.role else ""
     if role_name == "controller":
-        dept_target = (
-            (current_user.profile.department or "").strip().lower()
-            if current_user.profile
-            else ""
-        )
         if dept_target:
             users = [
                 u
@@ -101,7 +115,9 @@ async def list_users(
             and filter_dept in u.profile.department.lower()
         ]
 
-    return APIResponse(data=users)
+    serialized = [UserResponse.model_validate(u) for u in users]
+    dept_cache.set(cache_key, serialized, ttl_seconds=30.0)
+    return APIResponse(data=serialized)
 
 
 @router.get("/{user_id}", response_model=APIResponse[UserResponse])
@@ -148,8 +164,11 @@ async def update_user(
     if payload.is_active is not None and not is_admin:
         raise AuthorizationError("Only administrators can activate/deactivate accounts")
 
+    from app.core.cache import dept_cache
+
     service = UserService(db)
     user = await service.update_user(user_id, payload)
+    dept_cache.clear()
     return APIResponse(message="User updated successfully", data=user)
 
 
@@ -198,7 +217,10 @@ async def delete_user(
         else:
             raise AuthorizationError("You are not authorized to delete this user")
 
+    from app.core.cache import dept_cache
+
     user = await service.delete_user(user_id)
+    dept_cache.clear()
     return APIResponse(message="User deleted successfully", data=user)
 
 
@@ -210,6 +232,9 @@ async def update_user_role(
     db: AsyncSession = Depends(get_db),
 ):
     """Update a user's role (Admin only)."""
+    from app.core.cache import dept_cache
+
     service = UserService(db)
     user = await service.update_user_role(user_id, payload.role_id)
+    dept_cache.clear()
     return APIResponse(message="User role updated successfully", data=user)

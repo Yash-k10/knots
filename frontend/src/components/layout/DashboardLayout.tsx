@@ -137,43 +137,14 @@ export default function DashboardLayout() {
     window.addEventListener("refresh-unread-count", fetchNotifCount);
     window.addEventListener("refresh-unread-messages", handleMsgRead);
 
-    // Proactively prefetch tab datasets in staggered background waves for true 0ms tab transitions
-    const prefetchBatch1 = setTimeout(() => {
-      const uid = user?.id;
-      const primaryEndpoints = [
-        "/posts/feed?skip=0&limit=10",
-        ...(uid ? [`/posts/user/${uid}?skip=0&limit=100`] : []),
-        "/notifications",
-        "/conversations",
-        "/connections/me",
-        "/jobs",
-      ];
-      primaryEndpoints.forEach((ep) => {
-        apiRequest(ep).catch(() => {});
-      });
-    }, 120);
-
-    const prefetchBatch2 = setTimeout(() => {
-      const secondaryEndpoints = [
-        "/connections/me/requests",
-        "/connections/me/sent-requests",
-        "/connections/suggestions",
-        "/jobs/companies",
-        "/jobs/applications/me",
-        "/opportunities?limit=100",
-        "/events",
-        "/events/categories",
-        "/clubs?skip=0&limit=100",
-        "/profiles/me",
-      ];
-      secondaryEndpoints.forEach((ep) => {
-        apiRequest(ep).catch(() => {});
-      });
-    }, 450);
+    // Gently warm only primary nav counts/inbox after initial render without overloading server
+    const warmTimer = setTimeout(() => {
+      apiRequest("/conversations").catch(() => {});
+      apiRequest("/notifications").catch(() => {});
+    }, 600);
 
     return () => {
-      clearTimeout(prefetchBatch1);
-      clearTimeout(prefetchBatch2);
+      clearTimeout(warmTimer);
       unsubNotif();
       unsubMsg();
       window.removeEventListener("notification-read", handleNotifRead);

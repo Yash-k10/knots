@@ -162,24 +162,8 @@ const QUICK_REACTIONS = ["👍", "❤️", "😂", "🔥", "🎉", "💡"];
 type ChatFilter = "all" | "direct" | "group";
 
 export const COMMUNICATION_HIERARCHY: Record<string, string[]> = {
-  student: [
-    "student",
-    "students",
-    "faculty",
-    "teacher",
-    "hod",
-    "alumni",
-    "mentor",
-  ],
-  students: [
-    "student",
-    "students",
-    "faculty",
-    "teacher",
-    "hod",
-    "alumni",
-    "mentor",
-  ],
+  student: ["student", "students", "faculty", "teacher"],
+  students: ["student", "students", "faculty", "teacher"],
   faculty: ["student", "students", "hod", "controller", "alumni", "faculty", "teacher"],
   hod: ["faculty", "teacher", "controller", "alumni", "tpo", "dean", "student", "students"],
   controller: ["faculty", "hod", "alumni"],
@@ -333,6 +317,8 @@ function VoiceNotePlayer({
 
 let cachedConversationsList: Conversation[] | null = null;
 let cachedMessagingUser: any = null;
+let cachedCampusUsers: CampusUser[] | null = null;
+const cachedMessagesByConv = new Map<number, Message[]>();
 
 export default function Messaging() {
   const location = useLocation();
@@ -402,7 +388,7 @@ export default function Messaging() {
   // 7. New Chat Modal States (Direct & Group)
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalTab, setModalTab] = useState<"direct" | "group">("direct");
-  const [campusUsers, setCampusUsers] = useState<CampusUser[]>([]);
+  const [campusUsers, setCampusUsers] = useState<CampusUser[]>(() => cachedCampusUsers || []);
   const [isLoadingUsers, setIsLoadingUsers] = useState(false);
   const [userSearchQuery, setUserSearchQuery] = useState("");
   const [selectedUserRoleFilter, setSelectedUserRoleFilter] = useState("ALL");
@@ -599,10 +585,17 @@ export default function Messaging() {
       if (!cachedConversationsList && conversations.length === 0) {
         setIsLoadingConvs(true);
       }
-      const data = await fetchConversations();
+      let data: Conversation[];
+      try {
+        data = await fetchConversations();
+      } catch {
+        // Brief retry if server was waking up or redeploying
+        await new Promise((r) => setTimeout(r, 700));
+        data = await fetchConversations();
+      }
       cachedConversationsList = data;
       setConversations(data);
-      if (data.length > 0 && activeConvId === null) {
+      if (data.length > 0 && activeConvIdRef.current === null) {
         selectConversation(data[0].id);
       }
     } catch (err) {
@@ -697,7 +690,13 @@ export default function Messaging() {
 
   const selectConversation = async (convId: number, targetConvParam?: Conversation) => {
     setActiveConvId(convId);
-    setIsLoadingMsgs(true);
+    const cachedMsgs = cachedMessagesByConv.get(convId);
+    if (cachedMsgs) {
+      setMessages(cachedMsgs);
+      setIsLoadingMsgs(false);
+    } else {
+      setIsLoadingMsgs(true);
+    }
     setHasOlderMessages(false);
     setShowScrollBottomBtn(false);
     setReplyingToMessage(null);
@@ -721,6 +720,7 @@ export default function Messaging() {
         });
       }
       const loadedMsgs = Array.from(uniqueMap.values());
+      cachedMessagesByConv.set(convId, loadedMsgs);
       setMessages(loadedMsgs);
       setHasOlderMessages(msgs.length >= 100);
 
@@ -1098,17 +1098,26 @@ export default function Messaging() {
     setGroupName("");
     setSelectedGroupMemberIds([]);
     setUserSearchQuery("");
-    setIsLoadingUsers(true);
+    if (!cachedCampusUsers || cachedCampusUsers.length === 0) {
+      setIsLoadingUsers(true);
+    }
     try {
       const myUserId = currentUser?.id || currentUserRef.current?.id;
-      const [users, myConns, sentReqs, incomingReqs] = await Promise.all([
-        fetchCampusUsers(0, 100),
+      const [usersResult, myConns, sentReqs, incomingReqs] = await Promise.all([
+        fetchCampusUsers(0, 100).catch(async () => {
+          await new Promise((r) => setTimeout(r, 600));
+          return fetchCampusUsers(0, 100).catch(() => cachedCampusUsers || []);
+        }),
         apiRequest<any[]>("/connections/me").catch(() => []),
         apiRequest<any[]>("/connections/me/sent-requests").catch(() => []),
         apiRequest<any[]>("/connections/me/requests").catch(() => []),
       ]);
+      const users = Array.isArray(usersResult) ? usersResult : [];
       const otherUsers = users.filter((u) => u.id !== myUserId);
-      setCampusUsers(otherUsers);
+      if (otherUsers.length > 0) {
+        cachedCampusUsers = otherUsers;
+      }
+      setCampusUsers(otherUsers.length > 0 ? otherUsers : (cachedCampusUsers || []));
 
       const statusMap: Record<
         number,
@@ -2495,7 +2504,9 @@ export default function Messaging() {
                 </h3>
                 <p className="text-[11px] text-[#5851A4] font-medium">
                   {modalTab === "direct"
-                    ? "Select a student, faculty member, or controller"
+                    ? currentUser?.role?.name?.toLowerCase().includes("student")
+                      ? "Select a student or faculty member"
+                      : "Select a student, faculty member, or controller"
                     : "Give your group a name and choose participants"}
                 </p>
               </div>
@@ -2608,7 +2619,7 @@ export default function Messaging() {
                 {/* Role Chips filter */}
                 <div className="flex items-center gap-1 overflow-x-auto pb-1">
                   {(currentUser?.role?.name?.toLowerCase().includes("student")
-                    ? ["ALL", "Student", "Faculty", "Alumni"]
+                    ? ["ALL", "Student", "Faculty"]
                     : ["ALL", "Student", "Faculty", "Controller", "Management", "Alumni"]
                   ).map((role) => (
                     <button
@@ -2644,7 +2655,7 @@ export default function Messaging() {
                     </span>
                     {currentUser?.role?.name?.toLowerCase().includes("student") && (
                       <span className="text-[11px] text-[#9188BE] max-w-xs">
-                        Students can message other students, alumni, and faculty. Leadership and controller accounts are restricted.
+                        Students can message other students and faculty members. Other accounts are restricted.
                       </span>
                     )}
                   </div>

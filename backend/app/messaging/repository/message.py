@@ -91,6 +91,42 @@ class MessageRepository(BaseRepository[Message]):
         result = await self.db.execute(stmt)
         return result.scalars().first()
 
+    async def get_latest_messages_for_conversations(
+        self, conversation_ids: list[int]
+    ) -> dict[int, Message]:
+        """Batch-fetch the latest message per conversation without concurrent session calls."""
+        if not conversation_ids:
+            return {}
+        subq = (
+            select(func.max(self.model.id).label("max_id"))
+            .where(self.model.conversation_id.in_(conversation_ids))
+            .group_by(self.model.conversation_id)
+            .subquery()
+        )
+        stmt = select(self.model).where(self.model.id.in_(select(subq.c.max_id)))
+        result = await self.db.execute(stmt)
+        return {m.conversation_id: m for m in result.scalars().all()}
+
+    async def get_unread_counts_by_conversation(
+        self, user_id: int, conversation_ids: list[int]
+    ) -> dict[int, int]:
+        """Batch-fetch unread message counts grouped by conversation_id."""
+        if not conversation_ids:
+            return {}
+        stmt = (
+            select(self.model.conversation_id, func.count(self.model.id))
+            .where(
+                and_(
+                    self.model.conversation_id.in_(conversation_ids),
+                    self.model.sender_id != user_id,
+                    self.model.is_read == False,
+                )
+            )
+            .group_by(self.model.conversation_id)
+        )
+        result = await self.db.execute(stmt)
+        return {conv_id: count for conv_id, count in result.all()}
+
     async def mark_messages_as_read(self, conversation_id: int, user_id: int) -> int:
         now = datetime.utcnow()
 
