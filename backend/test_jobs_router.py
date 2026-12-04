@@ -192,3 +192,122 @@ class TestJobsRouter(unittest.IsolatedAsyncioTestCase):
             # Verify deleted
             res = await ac.get(f"/api/v1/jobs/{job_id}")
             self.assertEqual(res.status_code, 404)
+
+    async def test_job_posting_role_restrictions(self):
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as ac:
+            # Ensure company exists (created as Admin)
+            self.current_user_id = 1
+            comp_res = await ac.post(
+                "/api/v1/jobs/companies",
+                json={"name": "RoleCheckCorp", "industry": "Tech"},
+            )
+            self.assertEqual(comp_res.status_code, 201)
+            company_id = comp_res.json()["data"]["id"]
+
+            # Replace seeded Student role (id=2) with id=4 (matching seed_db.py)
+            await self.db.delete(self.student_user)
+            await self.db.delete(self.student_role)
+            await self.db.commit()
+
+            student4_role = Role(id=4, name="Student", permissions=["apply_job"])
+            alumni_role = Role(id=5, name="Alumni", permissions=["create_job"])
+            faculty_role = Role(id=6, name="Faculty", permissions=["create_job"])
+            hod_role = Role(id=7, name="HOD", permissions=["create_job"])
+            tpo_role = Role(id=9, name="TPO", permissions=["create_job"])
+            self.db.add_all(
+                [student4_role, alumni_role, faculty_role, hod_role, tpo_role]
+            )
+            await self.db.commit()
+
+            test_users = [
+                User(
+                    id=10,
+                    email="stu4@sbjit.edu.in",
+                    hashed_password="h",
+                    role_id=4,
+                    is_active=True,
+                    is_verified=True,
+                ),
+                User(
+                    id=11,
+                    email="alum@sbjit.edu.in",
+                    hashed_password="h",
+                    role_id=5,
+                    is_active=True,
+                    is_verified=True,
+                ),
+                User(
+                    id=12,
+                    email="fac@sbjit.edu.in",
+                    hashed_password="h",
+                    role_id=6,
+                    is_active=True,
+                    is_verified=True,
+                ),
+                User(
+                    id=13,
+                    email="hod@sbjit.edu.in",
+                    hashed_password="h",
+                    role_id=7,
+                    is_active=True,
+                    is_verified=True,
+                ),
+                User(
+                    id=14,
+                    email="tpo@sbjit.edu.in",
+                    hashed_password="h",
+                    role_id=9,
+                    is_active=True,
+                    is_verified=True,
+                ),
+            ]
+            self.db.add_all(test_users)
+            await self.db.commit()
+
+            job_payload = {
+                "title": "Software Engineer",
+                "description": "Build scalable web apps",
+                "company_id": company_id,
+                "job_type": "full-time",
+                "workplace_type": "remote",
+            }
+
+            # Student (role_id=4) must be rejected from jobs, companies & opps
+            self.current_user_id = 10
+            res = await ac.post("/api/v1/jobs", json=job_payload)
+            self.assertEqual(res.status_code, 403)
+            comp_deny = await ac.post(
+                "/api/v1/jobs/companies",
+                json={"name": "DeniedCorp", "industry": "Tech"},
+            )
+            self.assertEqual(comp_deny.status_code, 403)
+            opp_deny = await ac.post(
+                "/api/v1/opportunities",
+                json={
+                    "title": "Denied Opp",
+                    "description": "Student should not post",
+                    "opportunity_type": "INTERNSHIP",
+                },
+            )
+            self.assertEqual(opp_deny.status_code, 403)
+
+            # Alumni, Faculty, HOD, and TPO must be allowed to post job opportunities
+            for poster_id in (11, 12, 13, 14):
+                self.current_user_id = poster_id
+                res = await ac.post("/api/v1/jobs", json=job_payload)
+                self.assertEqual(res.status_code, 201)
+
+            # Faculty, HOD, and TPO must be allowed to create academic opportunities
+            for opp_poster_id in (12, 13, 14):
+                self.current_user_id = opp_poster_id
+                opp_res = await ac.post(
+                    "/api/v1/opportunities",
+                    json={
+                        "title": f"Dept Opportunity {opp_poster_id}",
+                        "description": "Open for students",
+                        "opportunity_type": "INTERNSHIP",
+                    },
+                )
+                self.assertEqual(opp_res.status_code, 201)

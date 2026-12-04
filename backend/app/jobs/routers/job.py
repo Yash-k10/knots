@@ -62,7 +62,23 @@ def _is_user_admin(user: User) -> bool:
 )
 async def create_company(
     payload: CompanyCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(
+        RoleRequired(
+            [
+                "Alumni",
+                "Faculty",
+                "HOD",
+                "TPO",
+                "T&P",
+                "Controller",
+                "Coordinator",
+                "Admin",
+                "Super Admin",
+                "Central Admin",
+                "Management",
+            ]
+        )
+    ),
     db: AsyncSession = Depends(get_db),
 ):
     """Create a new company profile."""
@@ -180,19 +196,23 @@ async def create_job(
     current_user: User = Depends(
         RoleRequired(
             [
+                "Alumni",
+                "Faculty",
+                "HOD",
                 "TPO",
+                "T&P",
                 "Controller",
+                "Coordinator",
                 "Admin",
                 "Super Admin",
                 "Central Admin",
                 "Management",
-                "Alumni",
             ]
         )
     ),
     db: AsyncSession = Depends(get_db),
 ):
-    """Post a new job or company referral opportunity (TPO, Controller, Admin, Alumni)."""
+    """Post a new job or referral opportunity (Alumni, Faculty, HOD, TPO)."""
     service = JobService(db)
     job = await service.create_job(current_user.id, payload)
     return APIResponse(message="Job posting created successfully", data=job)

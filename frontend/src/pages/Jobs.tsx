@@ -132,9 +132,11 @@ export default function Jobs() {
   });
 
   const roleName = currentUser?.role?.name?.toLowerCase().trim() || "student";
-  const isAlumni = roleName === "alumni" || roleName.includes("alumni") || currentUser?.role_id === 4;
-  const isExecutiveObserver = ["ceo", "dean", "principal"].includes(roleName);
-  const isFaculty = roleName.includes("faculty") || roleName.includes("hod");
+  const isStudent = roleName === "student" || roleName.includes("student");
+  const isAlumni = !isStudent && (roleName === "alumni" || roleName.includes("alumni"));
+  const isHod = !isStudent && (roleName === "hod" || roleName.includes("hod"));
+  const isExecutiveObserver = !isStudent && ["ceo", "dean", "principal"].includes(roleName);
+  const isFaculty = !isStudent && (roleName.includes("faculty") || isHod);
   const isController =
     roleName === "controller" ||
     roleName.includes("controller") ||
@@ -147,7 +149,7 @@ export default function Jobs() {
     currentUser?.role_id === 1 ||
     isCentralAdmin ||
     ["admin", "super admin", "superadmin", "management", "central admin"].includes(roleName);
-  const isTpo = roleName === "tpo";
+  const isTpo = !isStudent && (roleName === "tpo" || roleName.includes("tpo") || roleName.includes("t&p"));
 
   // Candidate Status State (Central Admin)
   const [candidateStudents, setCandidateStudents] = useState<any[]>([]);
@@ -172,21 +174,28 @@ export default function Jobs() {
   const [submittingJobEdit, setSubmittingJobEdit] = useState<boolean>(false);
 
   const canPostJob =
+    !isStudent &&
     !isExecutiveObserver && (
-      isAdmin ||
-      roleName === "tpo" ||
-      roleName === "controller" ||
       isAlumni ||
-      roleName.includes("coordinator") ||
-      roleName.includes("faculty")
+      isFaculty ||
+      isHod ||
+      isTpo ||
+      isAdmin ||
+      roleName === "controller" ||
+      roleName.includes("coordinator")
     );
 
-  const canApplyJob = !isExecutiveObserver && roleName === "student";
-  const canViewApplications = !isExecutiveObserver && roleName === "student";
+  const canApplyJob = !isExecutiveObserver && isStudent;
+  const canViewApplications = !isExecutiveObserver && isStudent;
 
-  // Prevent faculty, controller, central admin, and executive observers from viewing alumni referrals or faculty research tabs
-  // Also prevent alumni from viewing explore opportunities or faculty research
+  // Prevent students/observers from accessing posting or candidate review tabs,
+  // prevent faculty, controller, central admin, and executive observers from viewing alumni referrals or faculty research tabs,
+  // and keep alumni focused on posting/referrals
   useEffect(() => {
+    if (!canPostJob && (activeTab === "post" || activeTab === "candidates")) {
+      setActiveTab("explore");
+      return;
+    }
     if (isExecutiveObserver && activeTab !== "explore") {
       setActiveTab("explore");
       return;
@@ -202,7 +211,7 @@ export default function Jobs() {
     if ((isFaculty || isController || isAdmin || isTpo) && (activeTab === "alumni-companies" || activeTab === "research")) {
       setActiveTab("explore");
     }
-  }, [isFaculty, isController, isAdmin, isCentralAdmin, isTpo, isExecutiveObserver, isAlumni, activeTab]);
+  }, [canPostJob, isFaculty, isController, isAdmin, isCentralAdmin, isTpo, isExecutiveObserver, isAlumni, activeTab]);
 
   // Search and filter states for Jobs
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -716,9 +725,12 @@ export default function Jobs() {
 
       if (userResp) {
         setCurrentUser(userResp);
-        const rName = (userResp.role?.name || "").toLowerCase().trim();
-        if (rName.includes("alumni") || userResp.role_id === 4) {
+        const rName = (userResp.role?.name || "student").toLowerCase().trim();
+        const respIsStudent = rName === "student" || rName.includes("student");
+        if (!respIsStudent && (rName === "alumni" || rName.includes("alumni"))) {
           setActiveTab("post");
+        } else if (respIsStudent) {
+          setActiveTab((prev) => (prev === "post" || prev === "candidates" ? "explore" : prev));
         }
       }
 
@@ -884,23 +896,30 @@ export default function Jobs() {
 
       // Fetch candidates for jobs posted by current user or all if admin
       if (userResp) {
-        const uRole = userResp.role?.name?.toLowerCase().trim() || "";
+        const uRole = (userResp.role?.name || "student").toLowerCase().trim();
+        const respIsStudent = uRole === "student" || uRole.includes("student");
         const canManage =
-          userResp.role_id === 1 ||
-          [
-            "admin",
-            "super admin",
-            "superadmin",
-            "management",
-            "central admin",
-            "tpo",
-            "controller",
-            "alumni",
-            "faculty",
-            "coordinator",
-          ].includes(uRole) ||
-          uRole.includes("coordinator") ||
-          uRole.includes("faculty");
+          !respIsStudent &&
+          (userResp.role_id === 1 ||
+            [
+              "admin",
+              "super admin",
+              "superadmin",
+              "management",
+              "central admin",
+              "tpo",
+              "controller",
+              "alumni",
+              "faculty",
+              "hod",
+              "coordinator",
+            ].includes(uRole) ||
+            uRole.includes("coordinator") ||
+            uRole.includes("faculty") ||
+            uRole.includes("hod") ||
+            uRole.includes("tpo") ||
+            uRole.includes("t&p") ||
+            uRole.includes("alumni"));
 
         if (canManage) {
           const userPostedJobs = fetchedJobs.filter((j: JobPosting) =>
@@ -2931,7 +2950,7 @@ export default function Jobs() {
             </div>
             <h3 className="text-xl font-bold text-[#1E2746]">Job Posting Restricted</h3>
             <p className="text-sm text-[#5851A4] font-medium max-w-md mx-auto leading-relaxed">
-              Job and internship opportunities can only be posted by authorized <strong>Controllers</strong>, <strong>TPO</strong>, <strong>Alumni</strong>, and <strong>Administrators</strong>.
+              Job and internship opportunities can only be posted by authorized <strong>Alumni</strong>, <strong>Faculty</strong>, <strong>HOD</strong>, and <strong>T&amp;P</strong>.
             </p>
             <p className="text-xs text-[#9188BE] max-w-sm mx-auto">
               As a student, you can explore campus openings, submit direct applications, and request referrals from alumni!

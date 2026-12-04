@@ -193,7 +193,7 @@ export default function FacultyOpportunities() {
   // ── Load user & initial data ─────────────────────────────────────────────
 
   const userRole = (currentUser?.role?.name || "").toLowerCase().trim();
-  const isHod = userRole.includes("hod") || currentUser?.role_id === 10;
+  const isHod = userRole.includes("hod") || (!userRole && currentUser?.role_id === 10);
   const hodDept = currentUser?.profile?.department || currentUser?.department || "";
 
   useEffect(() => {
@@ -202,7 +202,7 @@ export default function FacultyOpportunities() {
         const user = await apiRequest<any>("/users/me");
         setCurrentUser(user);
         const roleLower = (user.role?.name || "").toLowerCase().trim();
-        const userIsHod = roleLower.includes("hod") || user.role_id === 10;
+        const userIsHod = roleLower.includes("hod") || (!roleLower && user.role_id === 10);
         if (userIsHod) {
           setActiveTab("my-postings");
           if (user.profile?.department) {
@@ -218,12 +218,6 @@ export default function FacultyOpportunities() {
     };
     fetchUser();
   }, []);
-
-  useEffect(() => {
-    if (isHod && activeTab === "create-opportunity") {
-      setActiveTab("my-postings");
-    }
-  }, [isHod, activeTab]);
 
   useEffect(() => {
     loadData();
@@ -617,7 +611,7 @@ export default function FacultyOpportunities() {
       {/* ==================================================================== */}
       {/* FEATURE 1: CREATE OPPORTUNITIES (JOB & INTERNSHIP POSTINGS)         */}
       {/* ==================================================================== */}
-      {!isHod && activeTab === "create-opportunity" && (
+      {activeTab === "create-opportunity" && (
         <div className="bg-white dark:bg-[#1E293B] border border-[#EAE4F7] dark:border-[#334155] rounded-3xl p-6 sm:p-8 space-y-6 shadow-sm">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-[#EAE4F7] dark:border-[#334155] pb-5">
             <div>
@@ -1289,7 +1283,7 @@ export default function FacultyOpportunities() {
                           </h4>
                         </div>
 
-                        {!isHod && (
+                        {(!isHod || opp.posted_by_id === currentUser?.id) && (
                           <div className="flex items-center gap-2 shrink-0">
                             {opp.status === "OPEN" && (
                               <button

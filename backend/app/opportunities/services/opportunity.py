@@ -59,43 +59,45 @@ class OpportunityService:
 
     @classmethod
     def _get_user_role(cls, user: User) -> str:
-        role_id = getattr(user, "role_id", None)
-        if role_id in cls.ROLE_ID_MAP:
-            return cls.ROLE_ID_MAP[role_id]
         if "role" in user.__dict__ and user.__dict__["role"]:
-            return (
-                getattr(user.__dict__["role"], "name", "").lower().strip() or "student"
-            )
+            name = getattr(user.__dict__["role"], "name", "") or ""
+            if name.strip():
+                return name.lower().strip()
         try:
-            if hasattr(user, "role") and user.role:
+            if hasattr(user, "role") and user.role and user.role.name:
                 return user.role.name.lower().strip()
         except Exception:
             pass
+        role_id = getattr(user, "role_id", None)
+        if role_id in cls.ROLE_ID_MAP:
+            return cls.ROLE_ID_MAP[role_id]
         return "student"
 
     @classmethod
     def _is_faculty_or_admin(cls, user: User) -> bool:
-        if getattr(user, "role_id", None) in (1, 2, 6, 8, 9, 10, 11):
-            return True
         role = cls._get_user_role(user)
-        return (
-            role
-            in (
-                "faculty",
-                "hod",
-                "admin",
-                "super admin",
-                "superadmin",
-                "tpo",
-                "controller",
-                "management",
-                "central admin",
-                "coordinator",
-            )
-            or "coordinator" in role
-            or "faculty" in role
-            or "tpo" in role
-        )
+        if role in ("student", "dean", "principal", "ceo"):
+            return False
+        allowed = {
+            "faculty",
+            "hod",
+            "admin",
+            "super admin",
+            "superadmin",
+            "tpo",
+            "t&p",
+            "controller",
+            "management",
+            "central admin",
+            "coordinator",
+        }
+        if role in allowed or any(
+            k in role for k in ("coordinator", "faculty", "hod", "tpo", "t&p")
+        ):
+            return True
+        if not role and getattr(user, "role_id", None) in (1, 2, 6, 8, 9, 10, 11):
+            return True
+        return False
 
     @classmethod
     def _is_admin(cls, user: User) -> bool:
@@ -254,15 +256,9 @@ class OpportunityService:
     async def create_opportunity(
         self, data: OpportunityCreate, user: User
     ) -> OpportunityResponse:
-        role = self._get_user_role(user)
-        if role == "hod":
-            raise AuthorizationError(
-                message="HOD accounts have view-only access to opportunities and cannot create new postings."
-            )
-
         if not self._is_faculty_or_admin(user):
             raise AuthorizationError(
-                message="Only faculty and admins can create opportunities"
+                message="Only Faculty, HOD, T&P, and admins can create opportunities"
             )
 
         deadline = data.application_deadline
