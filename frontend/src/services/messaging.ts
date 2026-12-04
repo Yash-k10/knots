@@ -9,7 +9,7 @@ export interface Message {
   is_read: boolean;
   read_at?: string;
   created_at: string;
-  status?: "sending" | "delivered" | "read";
+  status?: "sending" | "delivered" | "read" | "failed";
   reactions?: Record<string, number>;
 }
 

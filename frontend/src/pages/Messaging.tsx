@@ -29,6 +29,8 @@ import {
   Share2,
   AlertCircle,
   UserPlus,
+  ChevronDown,
+  RotateCcw,
 } from "lucide-react";
 import {
   fetchConversations,
@@ -365,6 +367,9 @@ export default function Messaging() {
   const [chatFilter, setChatFilter] = useState<ChatFilter>("all");
   const [isLoadingConvs, setIsLoadingConvs] = useState(() => !cachedConversationsList);
   const [isLoadingMsgs, setIsLoadingMsgs] = useState(false);
+  const [hasOlderMessages, setHasOlderMessages] = useState(false);
+  const [isLoadingOlderMsgs, setIsLoadingOlderMsgs] = useState(false);
+  const [showScrollBottomBtn, setShowScrollBottomBtn] = useState(false);
   const [isWsConnected, setIsWsConnected] = useState(false);
   const [typingUsers, setTypingUsers] = useState<Record<number, boolean>>({});
 
@@ -438,6 +443,7 @@ export default function Messaging() {
 
   // Refs
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
   const typingTimeoutRef = useRef<any>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const emojiPickerRef = useRef<HTMLDivElement>(null);
@@ -523,7 +529,7 @@ export default function Messaging() {
         return prevMsgs;
       });
 
-      // Update sidebar conversation list
+      // Update sidebar conversation list and bring active thread to top
       setConversations((prevConvs) => {
         const exists = prevConvs.some(
           (c) => c.id === incoming.conversation_id,
@@ -532,7 +538,7 @@ export default function Messaging() {
           loadConversations();
           return prevConvs;
         }
-        return prevConvs.map((conv) => {
+        const updatedList = prevConvs.map((conv) => {
           if (conv.id === incoming.conversation_id) {
             const isFromOtherUser =
               currentUserRef.current?.id &&
@@ -552,6 +558,11 @@ export default function Messaging() {
             };
           }
           return conv;
+        });
+        return updatedList.sort((a, b) => {
+          const tA = new Date(a.last_message?.created_at || a.updated_at).getTime();
+          const tB = new Date(b.last_message?.created_at || b.updated_at).getTime();
+          return tB - tA;
         });
       });
     });
@@ -576,12 +587,12 @@ export default function Messaging() {
     }
   }, [targetUserId, currentUser]);
 
-  // Auto scroll chat to bottom when messages update
+  // Auto scroll chat to bottom when messages update (unless user is loading older history)
   useEffect(() => {
-    if (!inChatSearchQuery) {
+    if (!inChatSearchQuery && !isLoadingOlderMsgs) {
       chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
-  }, [messages, typingUsers, inChatSearchQuery]);
+  }, [messages, typingUsers, inChatSearchQuery, isLoadingOlderMsgs]);
 
   const loadConversations = async () => {
     try {
@@ -619,8 +630,13 @@ export default function Messaging() {
       return;
     }
 
+    if (!user?.id) {
+      // Wait for loadCurrentUser() effect to re-run this check accurately once user ID is known
+      return;
+    }
+
     const otherPart = targetConv.participants?.find(
-      (p) => !user?.id || p.user_id !== user.id,
+      (p) => p.user_id !== user.id,
     );
     const otherUserId = otherPart?.user_id;
 
@@ -682,6 +698,8 @@ export default function Messaging() {
   const selectConversation = async (convId: number, targetConvParam?: Conversation) => {
     setActiveConvId(convId);
     setIsLoadingMsgs(true);
+    setHasOlderMessages(false);
+    setShowScrollBottomBtn(false);
     setReplyingToMessage(null);
     setIsSearchInChatOpen(false);
     setInChatSearchQuery("");
@@ -692,7 +710,7 @@ export default function Messaging() {
     try {
       const [, msgs] = await Promise.all([
         checkActiveConvTieStatus(convId, targetConv),
-        fetchConversationMessages(convId),
+        fetchConversationMessages(convId, 0, 100),
       ]);
 
       const uniqueMap = new Map<number, Message>();
@@ -702,7 +720,9 @@ export default function Messaging() {
           status: m.is_read ? ("read" as const) : ("delivered" as const),
         });
       }
-      setMessages(Array.from(uniqueMap.values()));
+      const loadedMsgs = Array.from(uniqueMap.values());
+      setMessages(loadedMsgs);
+      setHasOlderMessages(msgs.length >= 100);
 
       // Mark as read in background without blocking message rendering
       markConversationAsRead(convId).catch(() => {});
@@ -716,6 +736,44 @@ export default function Messaging() {
       console.error("Failed to load messages for conversation:", err);
     } finally {
       setIsLoadingMsgs(false);
+    }
+  };
+
+  const handleLoadOlderMessages = async () => {
+    if (activeConvId === null || isLoadingOlderMsgs) return;
+    setIsLoadingOlderMsgs(true);
+    const scrollEl = messagesContainerRef.current;
+    const prevScrollHeight = scrollEl?.scrollHeight || 0;
+    try {
+      const olderMsgs = await fetchConversationMessages(
+        activeConvId,
+        messages.length,
+        50,
+      );
+      if (olderMsgs.length < 50) {
+        setHasOlderMessages(false);
+      }
+      if (olderMsgs.length > 0) {
+        setMessages((prev) => {
+          const existingIds = new Set(prev.map((m) => m.id));
+          const uniqueOlder = olderMsgs
+            .filter((m) => !existingIds.has(m.id))
+            .map((m) => ({
+              ...m,
+              status: m.is_read ? ("read" as const) : ("delivered" as const),
+            }));
+          return [...uniqueOlder, ...prev];
+        });
+        requestAnimationFrame(() => {
+          if (scrollEl) {
+            scrollEl.scrollTop = scrollEl.scrollHeight - prevScrollHeight;
+          }
+        });
+      }
+    } catch (err) {
+      console.error("Failed to load older messages:", err);
+    } finally {
+      setIsLoadingOlderMsgs(false);
     }
   };
 
@@ -775,15 +833,15 @@ export default function Messaging() {
     }
   };
 
-  const sendMessageContent = async (rawContent: string) => {
+  const sendMessageContent = async (rawContent: string, retryTempId?: number) => {
     if (!rawContent.trim() || activeConvId === null || !currentUser) return;
-    if (!activeConnectionStatus.is_tie) {
+    if (!activeConnectionStatus.is_tie && activeConnectionStatus.status !== "LOADING") {
       alert("A tie / message request must be accepted before messages can be delivered.");
       return;
     }
 
     let finalContent = rawContent.trim();
-    if (replyingToMessage) {
+    if (!retryTempId && replyingToMessage) {
       const replySender =
         replyingToMessage.sender_id === currentUser.id
           ? "You"
@@ -793,51 +851,72 @@ export default function Messaging() {
       setReplyingToMessage(null);
     }
 
+    const targetConvId = activeConvId;
     // Optimistic local message - visible immediately in 0ms
-    const tempId = Date.now();
+    const tempId = retryTempId || Date.now();
     const optimisticMsg: Message = {
       id: tempId,
-      conversation_id: activeConvId,
+      conversation_id: targetConvId,
       sender_id: currentUser.id,
       content: finalContent,
       is_read: false,
       created_at: new Date().toISOString(),
-      status: "delivered",
+      status: "sending",
     };
 
-    setMessages((prev) => [...prev, optimisticMsg]);
-    setConversations((prev) =>
-      prev.map((c) =>
-        c.id === activeConvId
+    if (retryTempId) {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === retryTempId ? optimisticMsg : m)),
+      );
+    } else {
+      setMessages((prev) => [...prev, optimisticMsg]);
+    }
+
+    setConversations((prev) => {
+      const updated = prev.map((c) =>
+        c.id === targetConvId
           ? { ...c, last_message: optimisticMsg, updated_at: optimisticMsg.created_at }
           : c,
-      ),
-    );
-    wsClient.sendTyping(activeConvId, false);
-
-    // Fast-path dual delivery: try WebSocket + REST confirmation for guaranteed sub-second delivery
-    try {
-      const restMsg = await sendRestMessage(finalContent, activeConvId);
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === tempId
-            ? { ...restMsg, status: restMsg.is_read ? "read" : "delivered" }
-            : m,
-        ),
       );
+      return updated.sort((a, b) => {
+        const tA = new Date(a.last_message?.created_at || a.updated_at).getTime();
+        const tB = new Date(b.last_message?.created_at || b.updated_at).getTime();
+        return tB - tA;
+      });
+    });
+    wsClient.sendTyping(targetConvId, false);
+
+    // Reliable REST delivery + deduplicated state sync
+    try {
+      const restMsg = await sendRestMessage(finalContent, targetConvId);
+      const confirmedMsg: Message = {
+        ...restMsg,
+        status: restMsg.is_read ? "read" : "delivered",
+      };
+      setMessages((prev) => {
+        const alreadyHasReal = prev.some((m) => m.id === confirmedMsg.id);
+        if (alreadyHasReal) {
+          return prev
+            .filter((m) => m.id !== tempId)
+            .map((m) => (m.id === confirmedMsg.id ? confirmedMsg : m));
+        }
+        return prev.map((m) => (m.id === tempId ? confirmedMsg : m));
+      });
       setConversations((prev) =>
         prev.map((c) =>
-          c.id === activeConvId
-            ? { ...c, last_message: restMsg, updated_at: restMsg.created_at }
+          c.id === targetConvId
+            ? { ...c, last_message: confirmedMsg, updated_at: confirmedMsg.created_at }
             : c,
         ),
       );
     } catch (err: any) {
       console.error("Message send error:", err);
       // Try WebSocket fallback if REST failed
-      const wsOk = wsClient.sendChatMessage(finalContent, activeConvId);
+      const wsOk = wsClient.sendChatMessage(finalContent, targetConvId);
       if (!wsOk) {
-        alert(err?.message || "Failed to deliver message. Please check connection.");
+        setMessages((prev) =>
+          prev.map((m) => (m.id === tempId ? { ...m, status: "failed" } : m)),
+        );
       }
     }
   };
@@ -1261,10 +1340,13 @@ export default function Messaging() {
     );
   }, [messages, inChatSearchQuery]);
 
-  // Delivery status badge (WhatsApp style ticks)
+  // Delivery status badge (WhatsApp style ticks + sending/failed)
   const renderDeliveryStatus = (msg: Message) => {
     if (msg.status === "sending") {
-      return <Clock className="w-3 h-3 text-white/70 animate-spin" />;
+      return <Clock className="w-3 h-3 text-white/75 animate-spin" />;
+    }
+    if (msg.status === "failed") {
+      return <AlertCircle className="w-3.5 h-3.5 text-amber-300" />;
     }
     if (msg.status === "read" || msg.is_read) {
       return <CheckCheck className="w-3.5 h-3.5 text-[#38bdf8] font-bold" />;
@@ -1734,9 +1816,20 @@ export default function Messaging() {
                   <Search className="w-4 h-4" />
                 </button>
 
-                <span className="flex items-center gap-1.5 text-xs text-emerald-600 font-bold bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
-                  <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                  Active
+                <span
+                  className={`flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-full border ${
+                    isWsConnected
+                      ? "text-emerald-600 bg-emerald-50 border-emerald-200"
+                      : "text-amber-700 bg-amber-50 border-amber-200"
+                  }`}
+                  title={isWsConnected ? "Real-time connection active" : "Reconnecting real-time socket (messages still save via API)"}
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      isWsConnected ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
+                    }`}
+                  />
+                  {isWsConnected ? "Live" : "Syncing"}
                 </span>
               </div>
             </div>
@@ -1881,7 +1974,27 @@ export default function Messaging() {
             )}
 
             {/* Message History Feed */}
-            <div className="flex-1 p-6 space-y-3.5 overflow-y-auto bg-[#F8F6FD] relative">
+            <div
+              ref={messagesContainerRef}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                setShowScrollBottomBtn(distFromBottom > 180);
+              }}
+              className="flex-1 p-6 space-y-3.5 overflow-y-auto bg-[#F8F6FD] relative"
+            >
+              {hasOlderMessages && !isLoadingMsgs && !inChatSearchQuery && (
+                <div className="flex justify-center pb-2">
+                  <button
+                    type="button"
+                    onClick={handleLoadOlderMessages}
+                    disabled={isLoadingOlderMsgs}
+                    className="px-4 py-1.5 rounded-full bg-white hover:bg-[#FAF9FD] border border-[#EAE4F7] text-[11px] font-bold text-[#4B63D2] shadow-xs transition-all cursor-pointer disabled:opacity-50"
+                  >
+                    {isLoadingOlderMsgs ? "Loading older messages..." : "Load older messages"}
+                  </button>
+                </div>
+              )}
               {isLoadingMsgs ? (
                 <div className="p-8 text-center text-xs text-[#5851A4] flex flex-col items-center gap-2">
                   <div className="h-5 w-5 border-2 border-[#4B63D2] border-t-transparent rounded-full animate-spin" />
@@ -2056,6 +2169,19 @@ export default function Messaging() {
                             </div>
                           </div>
 
+                          {isSentByMe && msg.status === "failed" && (
+                            <div className="flex justify-end mt-1">
+                              <button
+                                type="button"
+                                onClick={() => sendMessageContent(msg.content, msg.id)}
+                                className="text-[11px] font-bold text-rose-600 hover:text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-0.5 rounded-full flex items-center gap-1 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Not sent • Tap to retry</span>
+                              </button>
+                            </div>
+                          )}
+
                           {/* Reactions Badges */}
                           {activeReactions.length > 0 && (
                             <div
@@ -2095,6 +2221,17 @@ export default function Messaging() {
                 </div>
               )}
               <div ref={chatEndRef} />
+
+              {showScrollBottomBtn && (
+                <button
+                  type="button"
+                  onClick={() => chatEndRef.current?.scrollIntoView({ behavior: "smooth" })}
+                  title="Jump to latest message"
+                  className="sticky bottom-3 left-full ml-auto w-9 h-9 rounded-full bg-[#4B63D2] hover:bg-[#3E53BE] text-white shadow-lg flex items-center justify-center transition-all cursor-pointer z-20"
+                >
+                  <ChevronDown className="w-5 h-5" />
+                </button>
+              )}
             </div>
 
             {/* Quoted Message Preview Banner above Input (WhatsApp Style) */}

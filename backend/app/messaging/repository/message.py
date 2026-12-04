@@ -46,12 +46,14 @@ class MessageRepository(BaseRepository[Message]):
         stmt = (
             select(self.model)
             .where(self.model.conversation_id == conversation_id)
-            .order_by(self.model.created_at.asc())
+            .order_by(self.model.created_at.desc(), self.model.id.desc())
             .offset(skip)
             .limit(limit)
         )
         result = await self.db.execute(stmt)
-        return list(result.scalars().all())
+        rows = list(result.scalars().all())
+        rows.reverse()
+        return rows
 
     async def get_direct_messages(
         self, user1_id: int, user2_id: int, skip: int = 0, limit: int = 50
