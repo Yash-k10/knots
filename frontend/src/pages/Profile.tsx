@@ -20,49 +20,80 @@ import ExperienceSection from "../components/profile/ExperienceSection";
 import CertificationsSection from "../components/profile/CertificationsSection";
 import ProjectsSection from "../components/profile/ProjectsSection";
 
+const cachedProfileMap = new Map<
+  string,
+  { profile: ProfileResponse; ownProfile: ProfileResponse; userPosts: any[] }
+>();
+
 export default function Profile() {
   const { userId } = useParams<{ userId?: string }>();
-  const [profile, setProfile] = useState<ProfileResponse | null>(null);
-  const [ownProfile, setOwnProfile] = useState<ProfileResponse | null>(null);
-  const [userPosts, setUserPosts] = useState<any[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const cacheKey = userId || "me";
+  const initialCache = cachedProfileMap.get(cacheKey);
+  const [profile, setProfile] = useState<ProfileResponse | null>(() => initialCache?.profile || null);
+  const [ownProfile, setOwnProfile] = useState<ProfileResponse | null>(() => initialCache?.ownProfile || null);
+  const [userPosts, setUserPosts] = useState<any[]>(() => initialCache?.userPosts || []);
+  const [isLoading, setIsLoading] = useState(() => !initialCache);
   const [isLoadingPosts, setIsLoadingPosts] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [activityFilter, setActivityFilter] = useState<"5_DAYS" | "ALL">("5_DAYS");
 
   const fetchProfileAndActivity = async () => {
-    setIsLoading(true);
+    const cached = cachedProfileMap.get(cacheKey);
+    if (!cached) {
+      setIsLoading(true);
+    }
     setError(null);
     try {
-      // 1. Fetch logged-in user profile first
-      const ownData = await profileService.getOwnProfile();
-      setOwnProfile(ownData);
+      const parsedId = userId ? parseInt(userId, 10) : NaN;
+      const isSpecificOther = !isNaN(parsedId);
 
-      // 2. Determine target profile
-      let targetProfile = ownData;
-      if (userId) {
-        const parsedId = parseInt(userId, 10);
-        if (!isNaN(parsedId) && parsedId !== ownData.user_id) {
-          targetProfile = await profileService.getProfileByUserId(parsedId);
-        }
-      }
+      // Parallelize profile & activity requests cleanly
+      const [ownData, fetchedTarget, prefetchedPosts] = await Promise.all([
+        profileService.getOwnProfile(),
+        isSpecificOther ? profileService.getProfileByUserId(parsedId) : Promise.resolve(null),
+        isSpecificOther
+          ? apiRequest<any[]>(`/posts/user/${parsedId}?skip=0&limit=100`).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      setOwnProfile(ownData);
+      const targetProfile =
+        fetchedTarget && fetchedTarget.user_id !== ownData.user_id ? fetchedTarget : ownData;
       setProfile(targetProfile);
 
-      // 3. Fetch activity posts for the target profile user
-      setIsLoadingPosts(true);
-      try {
-        const posts = await apiRequest<any[]>(
-          `/posts/user/${targetProfile.user_id}`,
+      let sortedPosts: any[] = [];
+      if (prefetchedPosts !== null && targetProfile.user_id === parsedId) {
+        sortedPosts = (prefetchedPosts || []).sort(
+          (a, b) => parseDate(b.created_at).getTime() - parseDate(a.created_at).getTime()
         );
-        setUserPosts((posts || []).sort((a, b) => parseDate(b.created_at).getTime() - parseDate(a.created_at).getTime()));
-      } catch (err) {
-        console.error("Failed to load user posts activity", err);
-      } finally {
-        setIsLoadingPosts(false);
+        setUserPosts(sortedPosts);
+      } else {
+        if (!cached) setIsLoadingPosts(true);
+        try {
+          const posts = await apiRequest<any[]>(
+            `/posts/user/${targetProfile.user_id}?skip=0&limit=100`
+          );
+          sortedPosts = (posts || []).sort(
+            (a, b) => parseDate(b.created_at).getTime() - parseDate(a.created_at).getTime()
+          );
+          setUserPosts(sortedPosts);
+        } catch (err) {
+          console.error("Failed to load user posts activity", err);
+        } finally {
+          setIsLoadingPosts(false);
+        }
       }
+
+      cachedProfileMap.set(cacheKey, {
+        profile: targetProfile,
+        ownProfile: ownData,
+        userPosts: sortedPosts,
+      });
     } catch (err: any) {
-      setError(err.message || "Failed to load profile. Please try again.");
+      if (!cached) {
+        setError(err.message || "Failed to load profile. Please try again.");
+      }
     } finally {
       setIsLoading(false);
     }

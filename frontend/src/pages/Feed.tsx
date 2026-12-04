@@ -142,14 +142,23 @@ export interface PostResponse {
 }
 
 let cachedFeedPosts: PostResponse[] | null = null;
+let cachedMyUserPosts: PostResponse[] | null = null;
 
 if (typeof window !== "undefined") {
   window.addEventListener("post-created", (e: any) => {
-    if (e.detail && cachedFeedPosts) {
-      cachedFeedPosts = [
-        e.detail,
-        ...cachedFeedPosts.filter((p) => p.id !== e.detail.id),
-      ];
+    if (e.detail) {
+      if (cachedFeedPosts) {
+        cachedFeedPosts = [
+          e.detail,
+          ...cachedFeedPosts.filter((p) => p.id !== e.detail.id),
+        ];
+      }
+      if (cachedMyUserPosts) {
+        cachedMyUserPosts = [
+          e.detail,
+          ...cachedMyUserPosts.filter((p) => p.id !== e.detail.id),
+        ];
+      }
     }
   });
 }
@@ -202,7 +211,7 @@ export default function Feed() {
   const [feedSort, setFeedSort] = useState<"recent" | "popular">("recent");
   const [expandedTextPostIds, setExpandedTextPostIds] = useState<Record<number, boolean>>({});
   const [failedCurrentUserAvatar, setFailedCurrentUserAvatar] = useState(false);
-  const [myUserPosts, setMyUserPosts] = useState<PostResponse[]>([]);
+  const [myUserPosts, setMyUserPosts] = useState<PostResponse[]>(() => cachedMyUserPosts || []);
   const feedScrollRef = useRef<HTMLDivElement>(null);
 
   // Pagination state
@@ -590,6 +599,18 @@ export default function Feed() {
   // Fetch current user & their post count
   const fetchCurrentUser = async () => {
     try {
+      const cachedId = currentUser?.id;
+      const myPostsPromise = cachedId
+        ? apiRequest<PostResponse[]>(`/posts/user/${cachedId}?skip=0&limit=100`)
+            .then((userPosts) => {
+              if (Array.isArray(userPosts)) {
+                cachedMyUserPosts = userPosts;
+                setMyUserPosts(userPosts);
+              }
+            })
+            .catch(() => {})
+        : null;
+
       const response = await apiRequest<{
         id: number;
         email: string;
@@ -598,14 +619,18 @@ export default function Feed() {
         profile?: AuthorProfile | null;
       }>("/users/me");
       setCurrentUser(response);
-      if (response?.id) {
+
+      if (response?.id && response.id !== cachedId) {
         apiRequest<PostResponse[]>(`/posts/user/${response.id}?skip=0&limit=100`)
           .then((userPosts) => {
             if (Array.isArray(userPosts)) {
+              cachedMyUserPosts = userPosts;
               setMyUserPosts(userPosts);
             }
           })
           .catch(() => {});
+      } else if (myPostsPromise) {
+        await myPostsPromise;
       }
     } catch (err) {
       console.error("Failed to retrieve current user info:", err);
@@ -632,7 +657,11 @@ export default function Feed() {
         cachedFeedPosts = next;
         return next;
       });
-      setMyUserPosts((prev) => prev.filter((p) => p.id !== postId));
+      setMyUserPosts((prev) => {
+        const next = prev.filter((p) => p.id !== postId);
+        cachedMyUserPosts = next;
+        return next;
+      });
     } catch (err: any) {
       alert(err.message || "Failed to delete post.");
     }
@@ -719,10 +748,11 @@ export default function Feed() {
           cachedFeedPosts = updated;
           return updated;
         });
-        setMyUserPosts((prev) => [
-          e.detail,
-          ...prev.filter((p) => p.id !== e.detail.id),
-        ]);
+        setMyUserPosts((prev) => {
+          const updated = [e.detail, ...prev.filter((p) => p.id !== e.detail.id)];
+          cachedMyUserPosts = updated;
+          return updated;
+        });
       } else {
         fetchFeed(true);
         fetchCurrentUser();

@@ -671,23 +671,20 @@ export default function Clubs() {
     }
     setError(null);
     try {
-      const userRes = await apiRequest<{
-        id: number;
-        email: string;
-        first_name?: string | null;
-        last_name?: string | null;
-        department?: string;
-        profile?: { first_name?: string; last_name?: string; department?: string; graduation_year?: number };
-        role?: { name: string };
-      }>("/users/me");
+      const [userRes, clubsRes, deptStudentsRes] = await Promise.all([
+        apiRequest<{
+          id: number;
+          email: string;
+          first_name?: string | null;
+          last_name?: string | null;
+          department?: string;
+          profile?: { first_name?: string; last_name?: string; department?: string; graduation_year?: number };
+          role?: { name: string };
+        }>("/users/me"),
+        apiRequest<ClubResponse[]>("/clubs?skip=0&limit=100").catch(() => []),
+        apiRequest<any[]>("/departments/students").catch(() => null),
+      ]);
       setCurrentUser(userRes);
-
-      let clubsRes: ClubResponse[] = [];
-      try {
-        clubsRes = await apiRequest<ClubResponse[]>("/clubs?skip=0&limit=100");
-      } catch {
-        clubsRes = [];
-      }
 
       const isUserFaculty = (userRes?.role?.name || "").toLowerCase().includes("faculty");
 
@@ -705,8 +702,7 @@ export default function Clubs() {
 
       // Fetch department students for appointing Head & Co-Head
       const studentsData =
-        (await apiRequest<any[]>("/departments/students").catch(() => null)) ||
-        (await apiRequest<any[]>("/users?limit=100").catch(() => []));
+        deptStudentsRes || (await apiRequest<any[]>("/users?limit=100").catch(() => []));
       if (Array.isArray(studentsData)) {
         const cleanStudents = studentsData
           .map((s) => ({

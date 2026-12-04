@@ -49,16 +49,79 @@ interface CacheEntry {
   staleUntil: number;
 }
 const apiCache = new Map<string, CacheEntry>();
+const SWR_STORAGE_KEY = "knots_swr_cache_v1";
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+
+function getTokenFingerprint(): string {
+  if (typeof window === "undefined") return "";
+  const t = localStorage.getItem("knots_token") || "";
+  return t.slice(-16);
+}
+
+// Hydrate API cache from sessionStorage on module load so reloads render in 0ms
+if (typeof window !== "undefined") {
+  try {
+    const raw = sessionStorage.getItem(SWR_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { tokenSig?: string; entries?: [string, CacheEntry][] };
+      if (parsed.tokenSig && parsed.tokenSig === getTokenFingerprint() && Array.isArray(parsed.entries)) {
+        const now = Date.now();
+        for (const [k, v] of parsed.entries) {
+          if (v && v.staleUntil > now) {
+            apiCache.set(k, v);
+          }
+        }
+      } else if (parsed.tokenSig !== getTokenFingerprint()) {
+        sessionStorage.removeItem(SWR_STORAGE_KEY);
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+}
+
+function schedulePersistCache() {
+  if (typeof window === "undefined" || persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    try {
+      const now = Date.now();
+      const entries: [string, CacheEntry][] = [];
+      for (const [k, v] of apiCache.entries()) {
+        if (v.staleUntil > now) {
+          entries.push([k, v]);
+        }
+      }
+      // Cap stored entries & skip oversized payloads so sessionStorage stays fast
+      const trimmed = entries.slice(-35);
+      const serialized = JSON.stringify({
+        tokenSig: getTokenFingerprint(),
+        entries: trimmed,
+      });
+      if (serialized.length < 1_500_000) {
+        sessionStorage.setItem(SWR_STORAGE_KEY, serialized);
+      }
+    } catch {
+      // Ignore quota errors
+    }
+  }, 200);
+}
 
 export function clearApiCache(prefix?: string) {
   if (!prefix) {
     apiCache.clear();
+    if (typeof window !== "undefined") {
+      try {
+        sessionStorage.removeItem(SWR_STORAGE_KEY);
+      } catch {}
+    }
   } else {
     for (const key of apiCache.keys()) {
       if (key.startsWith(prefix)) {
         apiCache.delete(key);
       }
     }
+    schedulePersistCache();
   }
 }
 
@@ -313,22 +376,23 @@ export async function apiRequest<T = any>(
         apiCache.set(cacheKey, {
           data: result,
           freshUntil: now + 300000,
-          staleUntil: now + 1200000,
+          staleUntil: now + 1800000,
         });
       } else if (shortCacheEndpoints.some((ep) => endpoint.startsWith(ep))) {
         apiCache.set(cacheKey, {
           data: result,
           freshUntil: now + 45000,
-          staleUntil: now + 300000,
+          staleUntil: now + 900000,
         });
       } else {
-        // Generic fallback cache for any other GET endpoint (15s fresh, 60s stale)
+        // Generic fallback cache for any other GET endpoint (20s fresh, 5m stale)
         apiCache.set(cacheKey, {
           data: result,
-          freshUntil: now + 15000,
-          staleUntil: now + 60000,
+          freshUntil: now + 20000,
+          staleUntil: now + 300000,
         });
       }
+      schedulePersistCache();
     }
 
     return result;

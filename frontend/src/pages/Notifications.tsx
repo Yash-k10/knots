@@ -21,10 +21,14 @@ export interface NotificationItem {
   created_at: string;
 }
 
+let cachedNotifications: NotificationItem[] | null = null;
+
 export default function Notifications() {
   const navigate = useNavigate();
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [notifications, setNotifications] = useState<NotificationItem[]>(
+    () => cachedNotifications || []
+  );
+  const [loading, setLoading] = useState<boolean>(() => !cachedNotifications);
 
   const initialMockData: NotificationItem[] = [
     {
@@ -59,15 +63,21 @@ export default function Notifications() {
 
   const fetchNotifications = async () => {
     try {
-      setLoading(true);
+      if (!cachedNotifications) {
+        setLoading(true);
+      }
       const data = await apiRequest<NotificationItem[]>("/notifications");
       if (Array.isArray(data) && data.length > 0) {
+        cachedNotifications = data;
         setNotifications(data);
       } else {
+        cachedNotifications = initialMockData;
         setNotifications(initialMockData);
       }
     } catch (err) {
-      setNotifications(initialMockData);
+      if (!cachedNotifications) {
+        setNotifications(initialMockData);
+      }
     } finally {
       setLoading(false);
     }

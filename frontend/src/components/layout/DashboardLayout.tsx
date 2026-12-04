@@ -137,25 +137,43 @@ export default function DashboardLayout() {
     window.addEventListener("refresh-unread-count", fetchNotifCount);
     window.addEventListener("refresh-unread-messages", handleMsgRead);
 
-    // Proactively prefetch tab datasets in the background for true 0ms tab transitions
-    const prefetchTimer = setTimeout(() => {
-      const endpointsToPrefetch = [
-        "/connections/me/requests",
-        "/connections/me",
-        "/connections/suggestions",
-        "/jobs",
-        "/jobs/companies",
-        "/events",
+    // Proactively prefetch tab datasets in staggered background waves for true 0ms tab transitions
+    const prefetchBatch1 = setTimeout(() => {
+      const uid = user?.id;
+      const primaryEndpoints = [
+        "/posts/feed?skip=0&limit=10",
+        ...(uid ? [`/posts/user/${uid}?skip=0&limit=100`] : []),
+        "/notifications",
         "/conversations",
-        "/clubs?skip=0&limit=100",
+        "/connections/me",
+        "/jobs",
       ];
-      endpointsToPrefetch.forEach((ep) => {
+      primaryEndpoints.forEach((ep) => {
         apiRequest(ep).catch(() => {});
       });
-    }, 350);
+    }, 120);
+
+    const prefetchBatch2 = setTimeout(() => {
+      const secondaryEndpoints = [
+        "/connections/me/requests",
+        "/connections/me/sent-requests",
+        "/connections/suggestions",
+        "/jobs/companies",
+        "/jobs/applications/me",
+        "/opportunities?limit=100",
+        "/events",
+        "/events/categories",
+        "/clubs?skip=0&limit=100",
+        "/profiles/me",
+      ];
+      secondaryEndpoints.forEach((ep) => {
+        apiRequest(ep).catch(() => {});
+      });
+    }, 450);
 
     return () => {
-      clearTimeout(prefetchTimer);
+      clearTimeout(prefetchBatch1);
+      clearTimeout(prefetchBatch2);
       unsubNotif();
       unsubMsg();
       window.removeEventListener("notification-read", handleNotifRead);
@@ -315,6 +333,9 @@ export default function DashboardLayout() {
               <Link
                 to="/"
                 title="Home Feed"
+                onMouseEnter={() => {
+                  apiRequest("/posts/feed?skip=0&limit=10").catch(() => {});
+                }}
                 className={`relative p-1.5 sm:p-3 md:p-3.5 rounded-lg sm:rounded-2xl transition-all duration-200 flex items-center justify-center bg-[#4B63D2] text-white shadow-md shadow-[#4B63D2]/30 hover:shadow-lg hover:shadow-[#4B63D2]/40 hover:scale-105 active:scale-95 ${
                   isHomeActive
                     ? "ring-2 ring-[#4B63D2] ring-offset-1 sm:ring-offset-2 dark:ring-offset-[#111827] scale-105"
@@ -328,6 +349,11 @@ export default function DashboardLayout() {
               <Link
                 to="/connections"
                 title="Friends & Connections"
+                onMouseEnter={() => {
+                  apiRequest("/connections/me").catch(() => {});
+                  apiRequest("/connections/me/requests").catch(() => {});
+                  apiRequest("/connections/suggestions").catch(() => {});
+                }}
                 className={`relative p-1.5 sm:p-3 md:p-3.5 rounded-lg sm:rounded-2xl transition-all duration-200 flex items-center justify-center bg-[#4B63D2] text-white shadow-md shadow-[#4B63D2]/30 hover:shadow-lg hover:shadow-[#4B63D2]/40 hover:scale-105 active:scale-95 ${
                   isFriendsActive
                     ? "ring-2 ring-[#4B63D2] ring-offset-1 sm:ring-offset-2 dark:ring-offset-[#111827] scale-105"
@@ -341,6 +367,9 @@ export default function DashboardLayout() {
               <Link
                 to="/notifications"
                 title="Notifications"
+                onMouseEnter={() => {
+                  apiRequest("/notifications").catch(() => {});
+                }}
                 className={`relative p-1.5 sm:p-3 md:p-3.5 rounded-lg sm:rounded-2xl transition-all duration-200 flex items-center justify-center bg-[#4B63D2] text-white shadow-md shadow-[#4B63D2]/30 hover:shadow-lg hover:shadow-[#4B63D2]/40 hover:scale-105 active:scale-95 ${
                   isNotificationsActive
                     ? "ring-2 ring-[#4B63D2] ring-offset-1 sm:ring-offset-2 dark:ring-offset-[#111827] scale-105"
@@ -359,6 +388,9 @@ export default function DashboardLayout() {
               <Link
                 to="/messaging"
                 title="Messages"
+                onMouseEnter={() => {
+                  apiRequest("/conversations").catch(() => {});
+                }}
                 className={`relative p-1.5 sm:p-3 md:p-3.5 rounded-lg sm:rounded-2xl transition-all duration-200 flex items-center justify-center bg-[#4B63D2] text-white shadow-md shadow-[#4B63D2]/30 hover:shadow-lg hover:shadow-[#4B63D2]/40 hover:scale-105 active:scale-95 ${
                   isMessagesActive
                     ? "ring-2 ring-[#4B63D2] ring-offset-1 sm:ring-offset-2 dark:ring-offset-[#111827] scale-105"

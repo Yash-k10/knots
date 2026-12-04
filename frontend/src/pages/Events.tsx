@@ -441,25 +441,29 @@ export default function Events() {
     },
   ];
 
-  // Fetch current user, backend events, and department students
+  // Fetch current user, backend events, and department students in parallel
   const loadInitialData = async () => {
     try {
-      // 1. Current user
-      const userData = await apiRequest<{
-        id: number;
-        email: string;
-        role_id?: number;
-        role?: { name: string };
-        profile?: {
-          first_name?: string | null;
-          last_name?: string | null;
-          department?: string | null;
-        } | null;
-      }>("/users/me").catch(() => null);
+      const [userData, liveEvents, deptStudentsRes, facRes] = await Promise.all([
+        apiRequest<{
+          id: number;
+          email: string;
+          role_id?: number;
+          role?: { name: string };
+          profile?: {
+            first_name?: string | null;
+            last_name?: string | null;
+            department?: string | null;
+          } | null;
+        }>("/users/me").catch(() => null),
+        apiRequest<any[]>("/events").catch(() => []),
+        apiRequest<any[]>("/departments/students").catch(() => null),
+        apiRequest<any[]>("/clubs/faculty-candidates").catch(() => []),
+      ]);
+
       if (userData) setCurrentUser(userData);
 
-      // 2. Fetch live events from API
-      const liveEvents = await apiRequest<any[]>("/events").catch(() => []);
+      // 2. Map live events from API
       if (Array.isArray(liveEvents) && liveEvents.length > 0) {
         const mappedLive: CampusEvent[] = liveEvents.map((evt) => {
           const startDate = evt.start_datetime
@@ -518,7 +522,7 @@ export default function Events() {
 
       // 3. Department students for appointing Event Head & Co-Head
       const studentsData =
-        (await apiRequest<any[]>("/departments/students").catch(() => null)) ||
+        deptStudentsRes ||
         (await apiRequest<any[]>("/users?limit=100").catch(() => []));
       if (Array.isArray(studentsData)) {
         // Filter or map student objects
@@ -534,9 +538,8 @@ export default function Events() {
         setDepartmentStudents(cleanStudents);
       }
 
-      // 4. Fetch faculty candidates for Event Faculty Coordinator
+      // 4. Faculty candidates for Event Faculty Coordinator
       try {
-        const facRes = await apiRequest<any[]>("/clubs/faculty-candidates").catch(() => []);
         if (Array.isArray(facRes) && facRes.length > 0) {
           setFacultyCandidates(facRes);
         } else {

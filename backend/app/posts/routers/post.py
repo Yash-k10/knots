@@ -51,7 +51,7 @@ async def get_feed(
 async def get_user_posts(
     user_id: int,
     skip: int = Query(0, ge=0),
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(20, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
 ):
     """Retrieve all posts by a specific user."""

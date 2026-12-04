@@ -134,23 +134,34 @@ class PostService:
     async def get_posts_by_author(
         self, author_id: int, skip: int = 0, limit: int = 20
     ) -> list[PostResponse]:
-        """Fetch all posts by a specific author."""
-        posts = await self.post_repo.get_by_author(author_id, skip=skip, limit=limit)
-        return [
+        """Fetch all posts by a specific author with in-memory TTL caching."""
+        from app.core.cache import feed_cache
+
+        cache_key = f"author_posts:{author_id}:{skip}:{limit}"
+        cached = feed_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        rows = await self.post_repo.get_by_author_rows(
+            author_id, skip=skip, limit=limit
+        )
+        results = [
             PostResponse(
-                id=p.id,
-                author_id=p.author_id,
-                author=p.author,
-                content=p.content,
-                image_url=p.image_url,
-                visibility=p.visibility,
-                created_at=p.created_at,
-                updated_at=p.updated_at,
-                likes_count=len(p.likes),
-                comments_count=len(p.comments),
+                id=row["post"].id,
+                author_id=row["post"].author_id,
+                author=row["post"].author,
+                content=row["post"].content,
+                image_url=row["post"].image_url,
+                visibility=row["post"].visibility,
+                created_at=row["post"].created_at,
+                updated_at=row["post"].updated_at,
+                likes_count=row["likes_count"],
+                comments_count=row["comments_count"],
             )
-            for p in posts
+            for row in rows
         ]
+        feed_cache.set(cache_key, results, ttl_seconds=15.0)
+        return results
 
     async def update_post(
         self, post_id: int, author_id: int, payload: PostUpdate

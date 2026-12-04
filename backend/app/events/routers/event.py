@@ -93,8 +93,15 @@ async def list_event_categories(
     db: AsyncSession = Depends(get_db),
 ):
     """Retrieve list of all event categories."""
+    from app.core.cache import events_cache
+
+    cached = events_cache.get("event_categories")
+    if cached is not None:
+        return APIResponse(data=cached)
+
     service = EventService(db)
     categories = await service.list_categories()
+    events_cache.set("event_categories", categories, ttl_seconds=300.0)
     return APIResponse(data=categories)
 
 

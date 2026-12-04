@@ -1,10 +1,11 @@
 import time
 import uuid
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -12,51 +13,65 @@ from app.core.logging import get_logger
 logger = get_logger(__name__)
 
 
-class RequestIDMiddleware(BaseHTTPMiddleware):
-    """
-    Middleware that assigns a unique Request ID (UUID4) to every incoming
-    request and attaches it as an ``X-Request-ID`` response header.
-    This enables distributed tracing and log correlation across services.
-    """
+class RequestIDMiddleware:
+    """Pure ASGI middleware assigning a unique UUID4 X-Request-ID header."""
 
-    async def dispatch(self, request: Request, call_next):
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
         request_id = str(uuid.uuid4())
-        # Store on request state so other middleware / handlers can access it
-        request.state.request_id = request_id
+        scope.setdefault("state", {})["request_id"] = request_id
 
-        response = await call_next(request)
-        response.headers["X-Request-ID"] = request_id
-        return response
+        async def send_wrapper(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["X-Request-ID"] = request_id
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
-class RequestLoggingMiddleware(BaseHTTPMiddleware):
-    """
-    Middleware that records endpoint execution time and logs
-    all requests for audit and profiling.
-    """
+class RequestLoggingMiddleware:
+    """Pure ASGI middleware recording X-Process-Time and audit logs."""
 
-    async def dispatch(self, request: Request, call_next):
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
         start_time = time.time()
-        request_id = getattr(request.state, "request_id", "N/A")
+        request_id = scope.get("state", {}).get("request_id", "N/A")
+        method = scope.get("method", "")
+        path = scope.get("path", "")
 
-        # Log request receipt
-        logger.info(f"[{request_id}] Started {request.method} {request.url.path}")
+        logger.info(f"[{request_id}] Started {method} {path}")
+
+        async def send_wrapper(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                process_time = time.time() - start_time
+                headers = MutableHeaders(scope=message)
+                headers["X-Process-Time"] = str(process_time)
+                logger.info(
+                    f"[{request_id}] Finished {method} {path} "
+                    f"Status: {message.get('status')} "
+                    f"Duration: {process_time:.4f}s"
+                )
+            await send(message)
 
         try:
-            response = await call_next(request)
-            process_time = time.time() - start_time
-            response.headers["X-Process-Time"] = str(process_time)
-
-            logger.info(
-                f"[{request_id}] Finished {request.method} {request.url.path} "
-                f"Status: {response.status_code} "
-                f"Duration: {process_time:.4f}s"
-            )
-            return response
+            await self.app(scope, receive, send_wrapper)
         except Exception as e:
             process_time = time.time() - start_time
             logger.error(
-                f"[{request_id}] Failed {request.method} {request.url.path} "
+                f"[{request_id}] Failed {method} {path} "
                 f"Duration: {process_time:.4f}s - Error: {e!s}",
                 exc_info=True,
             )
