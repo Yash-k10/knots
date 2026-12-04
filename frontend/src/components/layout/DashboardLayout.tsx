@@ -292,7 +292,7 @@ export default function DashboardLayout() {
       {/* 1. TOP NAVIGATION BAR (As shown in wireframe)                */}
       {/* ============================================================ */}
       <header className="sticky top-0 z-40 w-full bg-white/95 dark:bg-[#111827]/95 backdrop-blur-md border-b border-[#EAE4F7] dark:border-[#1F2937] shadow-xs">
-        <div className="w-full px-2 sm:px-6 lg:px-12 h-14 sm:h-20 flex items-center justify-between gap-1 sm:gap-4">
+        <div className="w-full max-w-[1480px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-20 flex items-center justify-between gap-1 sm:gap-4">
           
           {/* Left: Knots Infinity Logo + Brand Name */}
           <div className="flex items-center justify-start shrink-0 min-w-0">
@@ -492,7 +492,7 @@ export default function DashboardLayout() {
       {/* ============================================================ */}
       {/* 2. MAIN CENTER CONTENT CANVAS (Feed in Middle)               */}
       {/* ============================================================ */}
-      <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 py-4 sm:py-6 pb-24 sm:pb-28">
+      <main className="flex-1 w-full max-w-[1480px] mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 pb-24 sm:pb-28">
         <Outlet />
       </main>
 

@@ -29,8 +29,18 @@ import {
   SendHorizontal,
   Search,
   Flag,
+  Briefcase,
+  Compass,
+  Calendar,
+  Sparkles,
 } from "lucide-react";
 import { apiRequest, getMediaUrl } from "../services/api";
+import TiesRecommendations from "../components/feed/TiesRecommendations";
+import {
+  InlinePdfViewer,
+  getFriendlyDocumentInfo,
+  triggerDirectDownload,
+} from "../components/feed/InlinePdfViewer";
 import { formatTimeAgo, parseDate } from "../utils/date";
 import {
   fetchConversations,
@@ -59,12 +69,6 @@ const isDocumentUrl = (url: string | null | undefined): boolean => {
 const getFileName = (url: string): string => {
   const parts = url.split("/");
   return parts[parts.length - 1] || "Attachment";
-};
-
-const getFileExtension = (url: string): string => {
-  const clean = url.split("?")[0];
-  const parts = clean.split(".");
-  return parts.length > 1 ? parts[parts.length - 1].toUpperCase() : "FILE";
 };
 
 const renderContentWithLinks = (content: string) => {
@@ -188,8 +192,18 @@ export default function Feed() {
   const [activePdfModalUrl, setActivePdfModalUrl] = useState<{
     url: string;
     name: string;
+    downloadName: string;
   } | null>(null);
   const [copiedPostId, setCopiedPostId] = useState<number | null>(null);
+  const [feedFilter, setFeedFilter] = useState<
+    "all" | "mine" | "docs" | "images" | "saved"
+  >("all");
+  const [feedSearch, setFeedSearch] = useState<string>("");
+  const [feedSort, setFeedSort] = useState<"recent" | "popular">("recent");
+  const [expandedTextPostIds, setExpandedTextPostIds] = useState<Record<number, boolean>>({});
+  const [failedCurrentUserAvatar, setFailedCurrentUserAvatar] = useState(false);
+  const [myUserPosts, setMyUserPosts] = useState<PostResponse[]>([]);
+  const feedScrollRef = useRef<HTMLDivElement>(null);
 
   // Pagination state
   const [skip, setSkip] = useState(0);
@@ -460,7 +474,7 @@ export default function Feed() {
         const parsed = stored ? JSON.parse(stored) : [];
         const updated = [newReportItem, ...parsed.filter((r: any) => r.postId !== reportingPost.id)];
         localStorage.setItem("KNOTS_REPORTED_POSTS", JSON.stringify(updated));
-      } catch {}
+      } catch { }
 
       window.dispatchEvent(
         new CustomEvent("knots-post-reported", { detail: newReportItem })
@@ -525,7 +539,11 @@ export default function Feed() {
         return [...uniqueIncoming, ...prev].sort((a, b) => parseDate(b.created_at).getTime() - parseDate(a.created_at).getTime());
       });
       setNewIncomingPosts([]);
-      window.scrollTo({ top: 0, behavior: "smooth" });
+      if (typeof window !== "undefined" && window.innerWidth >= 1024 && feedScrollRef.current) {
+        feedScrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
+      } else {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
     }
   };
 
@@ -569,7 +587,7 @@ export default function Feed() {
     }
   };
 
-  // Fetch current user
+  // Fetch current user & their post count
   const fetchCurrentUser = async () => {
     try {
       const response = await apiRequest<{
@@ -577,8 +595,18 @@ export default function Feed() {
         email: string;
         role_id?: number;
         role?: { id: number; name: string };
+        profile?: AuthorProfile | null;
       }>("/users/me");
       setCurrentUser(response);
+      if (response?.id) {
+        apiRequest<PostResponse[]>(`/posts/user/${response.id}?skip=0&limit=100`)
+          .then((userPosts) => {
+            if (Array.isArray(userPosts)) {
+              setMyUserPosts(userPosts);
+            }
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       console.error("Failed to retrieve current user info:", err);
     }
@@ -590,8 +618,8 @@ export default function Feed() {
     const confirmMsg = isSuperAdmin
       ? "⚡ Super Admin Action: Are you sure you want to permanently remove this post across the platform?"
       : isSuperAdminOrAdmin && !isOwner
-      ? "🛡️ Admin Action: Are you sure you want to remove this user's post?"
-      : "Are you sure you want to delete your post?";
+        ? "🛡️ Admin Action: Are you sure you want to remove this user's post?"
+        : "Are you sure you want to delete your post?";
 
     if (!window.confirm(confirmMsg)) {
       return;
@@ -604,6 +632,7 @@ export default function Feed() {
         cachedFeedPosts = next;
         return next;
       });
+      setMyUserPosts((prev) => prev.filter((p) => p.id !== postId));
     } catch (err: any) {
       alert(err.message || "Failed to delete post.");
     }
@@ -690,8 +719,13 @@ export default function Feed() {
           cachedFeedPosts = updated;
           return updated;
         });
+        setMyUserPosts((prev) => [
+          e.detail,
+          ...prev.filter((p) => p.id !== e.detail.id),
+        ]);
       } else {
         fetchFeed(true);
+        fetchCurrentUser();
       }
     };
     const handleRefreshFeed = () => fetchFeed(true);
@@ -713,20 +747,25 @@ export default function Feed() {
     const target = observerTarget.current;
     if (!target || !hasMore || loadingMore || loading) return;
 
+    const scrollRoot =
+      typeof window !== "undefined" && window.innerWidth >= 1024
+        ? feedScrollRef.current
+        : null;
+
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0].isIntersecting) {
           fetchFeed(false);
         }
       },
-      { threshold: 0.1 }
+      { root: scrollRoot, threshold: 0.1 }
     );
 
     observer.observe(target);
     return () => {
       if (target) observer.unobserve(target);
     };
-  }, [hasMore, loadingMore, loading, skip]);
+  }, [hasMore, loadingMore, loading, skip, feedFilter, activeCommentPostId]);
 
   // Scroll to hash post and highlight it when linked from chat or share
   useEffect(() => {
@@ -762,7 +801,7 @@ export default function Feed() {
               setTimeout(scrollToTarget, 150);
             }
           })
-          .catch(() => {});
+          .catch(() => { });
       }
     }
   }, [location.hash, posts.length, loading]);
@@ -893,19 +932,262 @@ export default function Feed() {
     );
   };
 
+  const docPostsCount = posts.filter((p) => isDocumentUrl(p.image_url)).length;
+  const imagePostsCount = posts.filter(
+    (p) => Boolean(p.image_url) && !isDocumentUrl(p.image_url)
+  ).length;
 
+  // Merge loaded feed posts with user's fetched posts so "My Posts" shows all of their posts accurately
+  const mergedMyPosts: PostResponse[] = (() => {
+    const feedOwn = posts.filter((p) => p.author_id === currentUser?.id);
+    if (myUserPosts.length === 0) return feedOwn;
+    const feedMap = new Map(feedOwn.map((p) => [p.id, p]));
+    return myUserPosts
+      .map((p) => feedMap.get(p.id) || p)
+      .sort(
+        (a, b) =>
+          parseDate(b.created_at).getTime() - parseDate(a.created_at).getTime()
+      );
+  })();
+  const myPostsCount = mergedMyPosts.length;
+
+  const sourcePosts = feedFilter === "mine" ? mergedMyPosts : posts;
+
+  const filteredPosts = sourcePosts
+    .filter((post) => {
+      if (feedFilter === "docs" && !isDocumentUrl(post.image_url)) return false;
+      if (
+        feedFilter === "images" &&
+        (!post.image_url || isDocumentUrl(post.image_url))
+      ) {
+        return false;
+      }
+      if (feedFilter === "saved" && !savedPostIds.includes(post.id)) {
+        return false;
+      }
+
+      const q = feedSearch.trim().toLowerCase();
+      if (!q) return true;
+      const authorFull = `${post.author?.profile?.first_name || ""} ${post.author?.profile?.last_name || ""
+        }`.toLowerCase();
+      const dept = (post.author?.profile?.department || "").toLowerCase();
+      const email = (post.author?.email || "").toLowerCase();
+      const content = (post.content || "").toLowerCase();
+      return (
+        content.includes(q) ||
+        authorFull.includes(q) ||
+        dept.includes(q) ||
+        email.includes(q)
+      );
+    })
+    .sort((a, b) => {
+      if (feedSort === "popular") {
+        return (
+          b.likes_count +
+          b.comments_count * 2 -
+          (a.likes_count + a.comments_count * 2)
+        );
+      }
+      return 0;
+    });
+
+  const currentUserDisplayName =
+    `${currentUser?.profile?.first_name || ""} ${currentUser?.profile?.last_name || ""
+      }`.trim() || getEmailPrefix(currentUser?.email);
 
   return (
     <div className="w-full">
-      <div className="w-full flex justify-center items-start">
-        {/* Main Feed Stream - Slides left smoothly with spring bezier when comment panel is opened */}
+      <div className="w-full flex justify-between items-start gap-5 xl:gap-6 lg:h-[calc(100vh-11.5rem)] lg:overflow-hidden">
+        {/* Left Fixed Profile & Quick Campus Hub Card (Desktop) */}
+        {!activeCommentPostId && (
+          <aside className="hidden xl:block w-72 shrink-0 lg:h-full lg:overflow-y-auto no-scrollbar space-y-4 pb-4">
+            <div className="bg-white border border-[#EAE4F7] rounded-3xl overflow-hidden shadow-sm">
+              <div className="h-16 bg-gradient-to-r from-[#4B63D2] via-[#5851A4] to-[#6D63B8]" />
+              <div className="px-5 pb-5 -mt-8">
+                <Link to="/profile" className="block w-fit group">
+                  {getMediaUrl(currentUser?.profile?.profile_picture) &&
+                    !failedCurrentUserAvatar ? (
+                    <img
+                      src={getMediaUrl(currentUser?.profile?.profile_picture)}
+                      alt={currentUserDisplayName}
+                      onError={() => setFailedCurrentUserAvatar(true)}
+                      className="h-16 w-16 rounded-2xl object-cover border-4 border-white shadow-md bg-white group-hover:scale-105 transition-transform"
+                    />
+                  ) : (
+                    <div className="h-16 w-16 rounded-2xl bg-gradient-to-br from-[#5851A4] to-[#4B63D2] border-4 border-white shadow-md flex items-center justify-center font-black text-white text-lg">
+                      {getInitials(currentUser?.email)}
+                    </div>
+                  )}
+                </Link>
+                <div className="mt-2.5">
+                  <Link
+                    to="/profile"
+                    className="text-sm font-black text-[#1E2746] hover:text-[#4B63D2] transition-colors block truncate"
+                  >
+                    {currentUserDisplayName}
+                  </Link>
+                  <p className="text-[11px] font-semibold text-[#5851A4] truncate mt-0.5">
+                    {currentUser?.profile?.department || "SBJIT Campus Member"}
+                  </p>
+                  <span className="inline-block mt-2 text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#4B63D2]/10 text-[#4B63D2] border border-[#4B63D2]/20">
+                    {currentUser?.role?.name || "Student"}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 mt-4 pt-3.5 border-t border-[#EAE4F7]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFeedFilter((prev) => (prev === "mine" ? "all" : "mine"))
+                    }
+                    className={`p-2.5 rounded-xl text-left transition-colors cursor-pointer ${feedFilter === "mine"
+                        ? "bg-[#4B63D2]/10 ring-1 ring-[#4B63D2]/30"
+                        : "bg-[#FAF9FD] hover:bg-[#F3EFFB]"
+                      }`}
+                  >
+                    <p className="text-base font-black text-[#1E2746]">{myPostsCount}</p>
+                    <p className="text-[10px] font-semibold text-[#5851A4]">My Posts</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFeedFilter((prev) => (prev === "saved" ? "all" : "saved"))
+                    }
+                    className={`p-2.5 rounded-xl text-left transition-colors cursor-pointer ${feedFilter === "saved"
+                        ? "bg-[#4B63D2]/10 ring-1 ring-[#4B63D2]/30"
+                        : "bg-[#FAF9FD] hover:bg-[#F3EFFB]"
+                      }`}
+                  >
+                    <p className="text-base font-black text-[#4B63D2]">
+                      {savedPostIds.length}
+                    </p>
+                    <p className="text-[10px] font-semibold text-[#5851A4]">Saved</p>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-white border border-[#EAE4F7] rounded-3xl p-4 shadow-sm space-y-2">
+              <p className="text-[11px] font-black uppercase tracking-wider text-[#5851A4] px-1">
+                Quick Explore
+              </p>
+              <Link
+                to="/jobs"
+                className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-[#1E2746] hover:bg-[#FAF9FD] hover:text-[#4B63D2] transition-colors"
+              >
+                <Briefcase className="w-4 h-4 text-[#4B63D2]" />
+                <span>Jobs & Drives</span>
+              </Link>
+              <Link
+                to="/clubs"
+                className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-[#1E2746] hover:bg-[#FAF9FD] hover:text-[#4B63D2] transition-colors"
+              >
+                <Compass className="w-4 h-4 text-[#5851A4]" />
+                <span>Campus Clubs</span>
+              </Link>
+              <Link
+                to="/events"
+                className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold text-[#1E2746] hover:bg-[#FAF9FD] hover:text-[#4B63D2] transition-colors"
+              >
+                <Calendar className="w-4 h-4 text-emerald-600" />
+                <span>Campus Events</span>
+              </Link>
+            </div>
+          </aside>
+        )}
+
+        {/* Main Feed Stream - Only this column scrolls on desktop while sidebars stay fixed */}
         <div
-          className={`shrink-0 w-full transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] space-y-6 ${
-            activeCommentPostId
-              ? "lg:max-w-[580px] xl:max-w-[660px]"
-              : "max-w-2xl xl:max-w-3xl"
-          }`}
+          className={`flex-1 min-w-0 w-full transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] lg:h-full lg:flex lg:flex-col ${activeCommentPostId
+              ? "lg:max-w-[680px] xl:max-w-[760px]"
+              : "max-w-3xl mx-auto"
+            }`}
         >
+          {/* User-Friendly Feed Search & Filter Bar (Fixed above scrollable posts) */}
+          <div className="bg-white border border-[#EAE4F7] rounded-2xl sm:rounded-3xl p-3 sm:p-4 shadow-sm space-y-3 shrink-0 mb-4">
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-[#9188BE] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={feedSearch}
+                  onChange={(e) => setFeedSearch(e.target.value)}
+                  placeholder="Search posts, resumes, certificates, or people..."
+                  className="w-full pl-9 pr-8 py-2 rounded-xl bg-[#FAF9FD] border border-[#EAE4F7] focus:border-[#4B63D2] focus:bg-white focus:outline-none text-xs sm:text-sm font-medium text-[#1E2746] placeholder:text-[#9188BE] transition-colors"
+                />
+                {feedSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setFeedSearch("")}
+                    aria-label="Clear search"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#9188BE] hover:text-[#1E2746] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setFeedSort((prev) => (prev === "recent" ? "popular" : "recent"))
+                }
+                title="Switch feed sorting"
+                className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer ${feedSort === "popular"
+                    ? "bg-[#4B63D2] text-white border-[#4B63D2]"
+                    : "bg-[#FAF9FD] text-[#5851A4] border-[#EAE4F7] hover:bg-[#F3EFFB]"
+                  }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">
+                  {feedSort === "popular" ? "Top Liked" : "Latest"}
+                </span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {[
+                { id: "all", label: "All Posts", count: posts.length },
+                { id: "mine", label: "My Posts", count: myPostsCount },
+                { id: "docs", label: "Resumes & Docs", count: docPostsCount },
+                { id: "images", label: "Photos", count: imagePostsCount },
+                { id: "saved", label: "Saved", count: savedPostIds.length },
+              ].map((tab) => {
+                const isActive = feedFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() =>
+                      setFeedFilter(
+                        tab.id as "all" | "mine" | "docs" | "images" | "saved"
+                      )
+                    }
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${isActive
+                        ? "bg-[#4B63D2]/10 text-[#4B63D2] border border-[#4B63D2]/30"
+                        : "bg-[#FAF9FD] text-[#5851A4] border border-transparent hover:bg-[#F3EFFB] hover:text-[#1E2746]"
+                      }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded-full ${isActive
+                          ? "bg-[#4B63D2] text-white"
+                          : "bg-[#EAE4F7] text-[#5851A4]"
+                        }`}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Independently Scrollable Posts Area */}
+          <div
+            ref={feedScrollRef}
+            className="lg:flex-1 lg:overflow-y-auto lg:pr-1 no-scrollbar space-y-5 pb-6"
+          >
           {/* Real-time New Posts Discovery Banner (LinkedIn Style) */}
           {newIncomingPosts.length > 0 && (
             <div className="flex justify-center sticky top-20 z-20 py-2">
@@ -977,446 +1259,499 @@ export default function Feed() {
                 study material, or project demo with your peers!
               </p>
             </div>
+          ) : filteredPosts.length === 0 ? (
+            <div className="bg-white border border-[#EAE4F7] rounded-2xl sm:rounded-3xl p-6 sm:p-10 text-center space-y-3 shadow-sm">
+              <Search className="w-10 h-10 text-[#B9B1D9] mx-auto" />
+              <h3 className="text-[#1E2746] font-bold text-sm sm:text-base">
+                No matching posts found
+              </h3>
+              <p className="text-[#5851A4] text-xs sm:text-sm max-w-md mx-auto font-medium">
+                Try adjusting your search keywords or switching back to all posts.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setFeedFilter("all");
+                  setFeedSearch("");
+                  setFeedSort("recent");
+                }}
+                className="px-4 py-2 bg-[#4B63D2] hover:bg-[#3E53BE] text-white rounded-xl text-xs font-bold transition-all cursor-pointer"
+              >
+                Show All Posts
+              </button>
+            </div>
           ) : (
             <div className="space-y-4 sm:space-y-6">
-              {posts.map((post) => {
-                  const isSaved = savedPostIds.includes(post.id);
-                  const isCommentsLocked = !!lockedCommentPostIds[post.id];
-                  const isAuthorOrAdmin =
-                    isSuperAdminOrAdmin ||
-                    roleName === "controller" ||
-                    currentUser?.email?.toLowerCase().includes("controller") ||
-                    post.author_id === currentUser?.id;
-                  const isMenuOpen = activePostMenuId === post.id;
+              {filteredPosts.map((post) => {
+                const isSaved = savedPostIds.includes(post.id);
+                const isCommentsLocked = !!lockedCommentPostIds[post.id];
+                const isAuthorOrAdmin =
+                  isSuperAdminOrAdmin ||
+                  roleName === "controller" ||
+                  currentUser?.email?.toLowerCase().includes("controller") ||
+                  post.author_id === currentUser?.id;
+                const isMenuOpen = activePostMenuId === post.id;
 
-                  return (
-                    <article
-                      key={post.id}
-                      id={`post-${post.id}`}
-                      className={`bg-white border rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-4 transition-all duration-300 shadow-sm ${
-                        activeCommentPostId === post.id
-                          ? "border-[#4B63D2] ring-2 ring-[#4B63D2]/25 shadow-md"
-                          : "border-[#EAE4F7] hover:border-[#D5CBEE] hover:shadow-md"
+                return (
+                  <article
+                    key={post.id}
+                    id={`post-${post.id}`}
+                    className={`bg-white border rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-4 transition-all duration-300 shadow-sm ${activeCommentPostId === post.id
+                        ? "border-[#4B63D2] ring-2 ring-[#4B63D2]/25 shadow-md"
+                        : "border-[#EAE4F7] hover:border-[#D5CBEE] hover:shadow-md"
                       }`}
-                    >
-                      {/* Card Header: Author Profile Info */}
-                      <div className="flex items-start justify-between gap-2">
-                        <Link
-                          to={
-                            post.author?.id
-                              ? `/profile/${post.author.id}`
-                              : "/profile"
-                          }
-                          className="flex items-center gap-3 group/author cursor-pointer"
-                        >
-                          {getMediaUrl(post.author?.profile?.profile_picture) &&
+                  >
+                    {/* Card Header: Author Profile Info */}
+                    <div className="flex items-start justify-between gap-2">
+                      <Link
+                        to={
+                          post.author?.id
+                            ? `/profile/${post.author.id}`
+                            : "/profile"
+                        }
+                        className="flex items-center gap-3 group/author cursor-pointer"
+                      >
+                        {getMediaUrl(post.author?.profile?.profile_picture) &&
                           !failedAvatars[post.id] ? (
-                            <img
-                              src={getMediaUrl(
-                                post.author?.profile?.profile_picture
-                              )}
-                              alt="Author Avatar"
-                              onError={() =>
-                                setFailedAvatars((prev) => ({
-                                  ...prev,
-                                  [post.id]: true,
-                                }))
-                              }
-                              className="h-11 w-11 rounded-2xl object-cover border border-[#EAE4F7] shadow-sm group-hover/author:border-[#4B63D2] transition-colors"
-                            />
-                          ) : (
-                            <div className="h-11 w-11 rounded-2xl bg-gradient-to-br from-[#5851A4] to-[#4B63D2] flex items-center justify-center font-bold text-white text-sm shadow-md shadow-[#4B63D2]/20">
-                              {getInitials(post.author?.email)}
-                            </div>
-                          )}
-                          <div>
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <h4 className="text-sm font-black text-[#1E2746] group-hover/author:text-[#4B63D2] transition-colors flex items-center gap-1.5">
-                                <span>
-                                  {post.author?.profile?.first_name ||
+                          <img
+                            src={getMediaUrl(
+                              post.author?.profile?.profile_picture
+                            )}
+                            alt="Author Avatar"
+                            onError={() =>
+                              setFailedAvatars((prev) => ({
+                                ...prev,
+                                [post.id]: true,
+                              }))
+                            }
+                            className="h-11 w-11 rounded-2xl object-cover border border-[#EAE4F7] shadow-sm group-hover/author:border-[#4B63D2] transition-colors"
+                          />
+                        ) : (
+                          <div className="h-11 w-11 rounded-2xl bg-gradient-to-br from-[#5851A4] to-[#4B63D2] flex items-center justify-center font-bold text-white text-sm shadow-md shadow-[#4B63D2]/20">
+                            {getInitials(post.author?.email)}
+                          </div>
+                        )}
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h4 className="text-sm font-black text-[#1E2746] group-hover/author:text-[#4B63D2] transition-colors flex items-center gap-1.5">
+                              <span>
+                                {post.author?.profile?.first_name ||
                                   post.author?.profile?.last_name
-                                    ? `${
-                                        post.author.profile.first_name || ""
-                                      } ${
-                                        post.author.profile.last_name || ""
-                                      }`.trim()
-                                    : getEmailPrefix(post.author?.email)}
-                                </span>
-                                {hasInfinityBadge(post.author?.email) && (
-                                  <img
-                                    src="/infinity-badge.png"
-                                    className="h-4 w-4 object-contain inline-block ml-0.5 drop-shadow-sm"
-                                    alt="Infinity Badge"
-                                    title="Verified Campus Distinction / Leadership Position"
-                                  />
-                                )}
-                              </h4>
-                              <span
-                                className={`text-[10px] px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wider ${
-                                  post.author?.email?.includes("alumni")
-                                    ? "bg-gradient-to-r from-purple-50 to-amber-50 border border-purple-200 text-purple-800 shadow-xs flex items-center gap-1"
-                                    : post.author?.email?.includes("prof")
+                                  ? `${post.author.profile.first_name || ""
+                                    } ${post.author.profile.last_name || ""
+                                    }`.trim()
+                                  : getEmailPrefix(post.author?.email)}
+                              </span>
+                              {hasInfinityBadge(post.author?.email) && (
+                                <img
+                                  src="/infinity-badge.png"
+                                  className="h-4 w-4 object-contain inline-block ml-0.5 drop-shadow-sm"
+                                  alt="Infinity Badge"
+                                  title="Verified Campus Distinction / Leadership Position"
+                                />
+                              )}
+                            </h4>
+                            <span
+                              className={`text-[10px] px-2.5 py-0.5 rounded-full font-bold uppercase tracking-wider ${post.author?.email?.includes("alumni")
+                                  ? "bg-gradient-to-r from-purple-50 to-amber-50 border border-purple-200 text-purple-800 shadow-xs flex items-center gap-1"
+                                  : post.author?.email?.includes("prof")
                                     ? "bg-blue-50 border border-blue-200 text-blue-700"
                                     : "bg-[#4B63D2]/10 border border-[#4B63D2]/20 text-[#4B63D2]"
                                 }`}
-                              >
-                                {post.author?.email?.includes("alumni") ? (
-                                  <>
-                                    <span>🎓</span>
-                                    <span>Alumni • SBJIT</span>
-                                  </>
-                                ) : post.author?.email?.includes("prof") ? (
-                                  "Faculty"
-                                ) : (
-                                  "Student"
-                                )}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center gap-2 mt-1 flex-wrap">
-                              <p className="text-xs text-[#5851A4] font-semibold">
-                                {formatTimeAgo(post.created_at)}
-                              </p>
-                              {post.author?.profile?.department && (
+                            >
+                              {post.author?.email?.includes("alumni") ? (
                                 <>
-                                  <span className="text-[#C8B6E2] text-[10px]">
-                                    •
-                                  </span>
-                                  <span className="text-xs text-[#5851A4] font-medium">
-                                    {post.author.profile.department}
-                                  </span>
+                                  <span>🎓</span>
+                                  <span>Alumni • SBJIT</span>
                                 </>
+                              ) : post.author?.email?.includes("prof") ? (
+                                "Faculty"
+                              ) : (
+                                "Student"
                               )}
-
-                            </div>
+                            </span>
                           </div>
-                        </Link>
 
-                        {/* Top Action Buttons (3-Dots Menu, Share & Bookmark) */}
-                        <div className="flex items-center gap-1 relative post-menu-container">
-                          {/* 3-Dots Dropdown Trigger */}
-                          <button
-                            onClick={() =>
-                              setActivePostMenuId(isMenuOpen ? null : post.id)
-                            }
-                            title="Post Options"
-                            className="p-2 rounded-xl text-[#9188BE] hover:text-[#1E2746] hover:bg-[#FAF9FD] transition-all cursor-pointer"
-                          >
-                            <MoreVertical className="w-4 h-4" />
-                          </button>
+                          <div className="flex items-center gap-2 mt-1 flex-wrap">
+                            <p className="text-xs text-[#5851A4] font-semibold">
+                              {formatTimeAgo(post.created_at)}
+                            </p>
+                            {post.author?.profile?.department && (
+                              <>
+                                <span className="text-[#C8B6E2] text-[10px]">
+                                  •
+                                </span>
+                                <span className="text-xs text-[#5851A4] font-medium">
+                                  {post.author.profile.department}
+                                </span>
+                              </>
+                            )}
 
-                          {/* 3-Dots Dropdown Menu */}
-                          {isMenuOpen && (
-                            <div className="absolute right-0 top-10 w-48 bg-white border border-[#EAE4F7] rounded-2xl shadow-xl z-30 py-1.5 animate-in fade-in slide-in-from-top-2 duration-150 divide-y divide-[#FAF9FD]">
-                              {/* Edit Post (Author only) */}
-                              {post.author_id === currentUser?.id && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingPost({
-                                      id: post.id,
-                                      content: post.content,
-                                    });
-                                    setActivePostMenuId(null);
-                                  }}
-                                  className="w-full px-3.5 py-2 text-left text-xs font-bold text-[#1E2746] hover:bg-[#FAF9FD] flex items-center gap-2 cursor-pointer transition-colors"
-                                >
-                                  <Edit3 className="w-3.5 h-3.5 text-[#4B63D2]" />
-                                  <span>Edit Post</span>
-                                </button>
-                              )}
+                          </div>
+                        </div>
+                      </Link>
 
-                              {/* Toggle Comments Lock (Author or Admin) */}
-                              {isAuthorOrAdmin && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleToggleLockComments(post.id)
-                                  }
-                                  className="w-full px-3.5 py-2 text-left text-xs font-bold text-[#1E2746] hover:bg-[#FAF9FD] flex items-center gap-2 cursor-pointer transition-colors"
-                                >
-                                  {isCommentsLocked ? (
-                                    <>
-                                      <Unlock className="w-3.5 h-3.5 text-emerald-600" />
-                                      <span>Turn On Comments</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Lock className="w-3.5 h-3.5 text-amber-600" />
-                                      <span>Turn Off Comments</span>
-                                    </>
-                                  )}
-                                </button>
-                              )}
+                      {/* Top Action Buttons (3-Dots Menu, Share & Bookmark) */}
+                      <div className="flex items-center gap-1 relative post-menu-container">
+                        {/* 3-Dots Dropdown Trigger */}
+                        <button
+                          onClick={() =>
+                            setActivePostMenuId(isMenuOpen ? null : post.id)
+                          }
+                          title="Post Options"
+                          className="p-2 rounded-xl text-[#9188BE] hover:text-[#1E2746] hover:bg-[#FAF9FD] transition-all cursor-pointer"
+                        >
+                          <MoreVertical className="w-4 h-4" />
+                        </button>
 
-                              {/* Bookmark / Save Post */}
+                        {/* 3-Dots Dropdown Menu */}
+                        {isMenuOpen && (
+                          <div className="absolute right-0 top-10 w-48 bg-white border border-[#EAE4F7] rounded-2xl shadow-xl z-30 py-1.5 animate-in fade-in slide-in-from-top-2 duration-150 divide-y divide-[#FAF9FD]">
+                            {/* Edit Post (Author only) */}
+                            {post.author_id === currentUser?.id && (
                               <button
                                 type="button"
                                 onClick={() => {
-                                  handleToggleBookmark(post.id);
+                                  setEditingPost({
+                                    id: post.id,
+                                    content: post.content,
+                                  });
                                   setActivePostMenuId(null);
                                 }}
                                 className="w-full px-3.5 py-2 text-left text-xs font-bold text-[#1E2746] hover:bg-[#FAF9FD] flex items-center gap-2 cursor-pointer transition-colors"
                               >
-                                {isSaved ? (
+                                <Edit3 className="w-3.5 h-3.5 text-[#4B63D2]" />
+                                <span>Edit Post</span>
+                              </button>
+                            )}
+
+                            {/* Toggle Comments Lock (Author or Admin) */}
+                            {isAuthorOrAdmin && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleToggleLockComments(post.id)
+                                }
+                                className="w-full px-3.5 py-2 text-left text-xs font-bold text-[#1E2746] hover:bg-[#FAF9FD] flex items-center gap-2 cursor-pointer transition-colors"
+                              >
+                                {isCommentsLocked ? (
                                   <>
-                                    <BookmarkCheck className="w-3.5 h-3.5 text-[#4B63D2]" />
-                                    <span>Remove Bookmark</span>
+                                    <Unlock className="w-3.5 h-3.5 text-emerald-600" />
+                                    <span>Turn On Comments</span>
                                   </>
                                 ) : (
                                   <>
-                                    <Bookmark className="w-3.5 h-3.5 text-[#5851A4]" />
-                                    <span>Save Post</span>
+                                    <Lock className="w-3.5 h-3.5 text-amber-600" />
+                                    <span>Turn Off Comments</span>
                                   </>
                                 )}
                               </button>
+                            )}
 
-                              {/* Report Post (Available to everyone) */}
+                            {/* Bookmark / Save Post */}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleToggleBookmark(post.id);
+                                setActivePostMenuId(null);
+                              }}
+                              className="w-full px-3.5 py-2 text-left text-xs font-bold text-[#1E2746] hover:bg-[#FAF9FD] flex items-center gap-2 cursor-pointer transition-colors"
+                            >
+                              {isSaved ? (
+                                <>
+                                  <BookmarkCheck className="w-3.5 h-3.5 text-[#4B63D2]" />
+                                  <span>Remove Bookmark</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Bookmark className="w-3.5 h-3.5 text-[#5851A4]" />
+                                  <span>Save Post</span>
+                                </>
+                              )}
+                            </button>
+
+                            {/* Report Post (Available to everyone) */}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActivePostMenuId(null);
+                                handleOpenReportModal(post);
+                              }}
+                              className="w-full px-3.5 py-2 text-left text-xs font-bold text-amber-600 hover:bg-amber-50 flex items-center gap-2 cursor-pointer transition-colors"
+                            >
+                              <Flag className="w-3.5 h-3.5 text-amber-600" />
+                              <span>Report Post</span>
+                            </button>
+
+                            {/* Delete Post (Author or Admin) */}
+                            {isAuthorOrAdmin && (
                               <button
                                 type="button"
                                 onClick={() => {
                                   setActivePostMenuId(null);
-                                  handleOpenReportModal(post);
+                                  handleDeletePost(post.id);
                                 }}
-                                className="w-full px-3.5 py-2 text-left text-xs font-bold text-amber-600 hover:bg-amber-50 flex items-center gap-2 cursor-pointer transition-colors"
+                                className="w-full px-3.5 py-2 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer transition-colors"
                               >
-                                <Flag className="w-3.5 h-3.5 text-amber-600" />
-                                <span>Report Post</span>
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Delete Post</span>
                               </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
 
-                              {/* Delete Post (Author or Admin) */}
-                              {isAuthorOrAdmin && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setActivePostMenuId(null);
-                                    handleDeletePost(post.id);
-                                  }}
-                                  className="w-full px-3.5 py-2 text-left text-xs font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer transition-colors"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  <span>Delete Post</span>
-                                </button>
-                              )}
-                            </div>
+                    {/* Card Body: Post Text Content with clickable link rendering + Read More */}
+                    <div className="text-[#1E2746] text-xs sm:text-sm leading-relaxed whitespace-pre-wrap font-medium pt-1">
+                      {post.content.length > 280 && !expandedTextPostIds[post.id] ? (
+                        <>
+                          {renderContentWithLinks(
+                            `${post.content.slice(0, 280).trimEnd()}...`
+                          )}{" "}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedTextPostIds((prev) => ({
+                                ...prev,
+                                [post.id]: true,
+                              }))
+                            }
+                            className="text-[#4B63D2] font-bold hover:underline cursor-pointer"
+                          >
+                            Read more
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          {renderContentWithLinks(post.content)}
+                          {post.content.length > 280 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedTextPostIds((prev) => ({
+                                  ...prev,
+                                  [post.id]: false,
+                                }))
+                              }
+                              className="ml-2 text-[#5851A4] text-xs font-bold hover:underline cursor-pointer"
+                            >
+                              Show less
+                            </button>
                           )}
-                        </div>
-                      </div>
+                        </>
+                      )}
+                    </div>
 
-                      {/* Card Body: Post Text Content with clickable link rendering */}
-                      <div className="text-[#1E2746] text-xs sm:text-sm leading-relaxed whitespace-pre-wrap font-medium pt-1">
-                        {renderContentWithLinks(post.content)}
-                      </div>
-
-                      {/* Card Body: Attachment (Image, PDF/DOCX Document) */}
-                      {post.image_url &&
-                        (isDocumentUrl(post.image_url) ? (
-                          <div className="my-3 p-4 sm:p-5 rounded-2xl bg-[#FAF9FD] border border-[#EAE4F7] flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:border-[#4B63D2]/40 transition-all shadow-xs">
-                            <div className="flex items-center gap-3.5 min-w-0">
-                              <div className="w-12 h-12 rounded-2xl bg-[#4B63D2]/10 text-[#4B63D2] border border-[#4B63D2]/20 flex items-center justify-center shrink-0 font-black text-xs uppercase tracking-wider shadow-xs">
-                                {getFileExtension(post.image_url) === "PDF" ? (
-                                  <FileText className="w-6 h-6 text-rose-500" />
-                                ) : (
+                    {/* Card Body: Attachment (Image, PDF/DOCX Document) */}
+                    {post.image_url &&
+                      (isDocumentUrl(post.image_url) ? (
+                        (() => {
+                          const docUrl = getMediaUrl(post.image_url) || "";
+                          const docInfo = getFriendlyDocumentInfo(
+                            post.image_url,
+                            post.content,
+                            post.author?.profile?.first_name
+                          );
+                          if (docInfo.extension === "PDF") {
+                            return (
+                              <InlinePdfViewer
+                                url={docUrl}
+                                title={docInfo.title}
+                                downloadName={docInfo.downloadName}
+                                onExpand={() =>
+                                  setActivePdfModalUrl({
+                                    url: docUrl,
+                                    name: docInfo.title,
+                                    downloadName: docInfo.downloadName,
+                                  })
+                                }
+                              />
+                            );
+                          }
+                          return (
+                            <div className="my-3 p-4 sm:p-5 rounded-2xl bg-[#FAF9FD] border border-[#EAE4F7] flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:border-[#4B63D2]/40 transition-all shadow-xs">
+                              <div className="flex items-center gap-3.5 min-w-0">
+                                <div className="w-12 h-12 rounded-2xl bg-[#4B63D2]/10 text-[#4B63D2] border border-[#4B63D2]/20 flex items-center justify-center shrink-0 font-black text-xs uppercase tracking-wider shadow-xs">
                                   <FileSpreadsheet className="w-6 h-6 text-[#4B63D2]" />
-                                )}
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="text-xs sm:text-sm font-bold text-[#1E2746] truncate">
+                                    {docInfo.title}
+                                  </p>
+                                  <span className="text-[11px] font-semibold text-[#5851A4]">
+                                    Document Attachment • {docInfo.extension}
+                                  </span>
+                                </div>
                               </div>
-                              <div className="min-w-0">
-                                <p className="text-xs sm:text-sm font-bold text-[#1E2746] truncate">
-                                  {getFileName(post.image_url)}
-                                </p>
-                                <span className="text-[11px] font-semibold text-[#5851A4]">
-                                  Verified Document Attachment •{" "}
-                                  {getFileExtension(post.image_url)}
-                                </span>
-                              </div>
-                            </div>
 
-                            <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
-                              {/* In-app Preview Button for PDFs */}
-                              {getFileExtension(post.image_url) === "PDF" && (
+                              <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    setActivePdfModalUrl({
-                                      url: getMediaUrl(post.image_url) || "",
-                                      name: getFileName(post.image_url || ""),
-                                    })
+                                    triggerDirectDownload(docUrl, docInfo.downloadName)
                                   }
-                                  className="px-3.5 py-2 bg-white hover:bg-[#FAF9FD] text-[#4B63D2] border border-[#D5CBEE] text-xs font-bold rounded-xl shadow-xs transition-all flex items-center gap-1.5 cursor-pointer"
+                                  className="px-4 py-2 bg-[#4B63D2] hover:bg-[#3E53BE] text-white text-xs font-bold rounded-xl shadow-md shadow-[#4B63D2]/20 transition-all flex items-center gap-1.5 cursor-pointer"
                                 >
-                                  <Eye className="w-3.5 h-3.5" />
-                                  <span>Preview</span>
+                                  <Download className="w-3.5 h-3.5 text-[#FFD21A]" />
+                                  <span>Download</span>
                                 </button>
-                              )}
-
-                              {/* Direct Download/View in Tab Button */}
-                              <a
-                                href={getMediaUrl(post.image_url)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="px-4 py-2 bg-[#4B63D2] hover:bg-[#3E53BE] text-white text-xs font-bold rounded-xl shadow-md shadow-[#4B63D2]/20 transition-all flex items-center gap-1.5 cursor-pointer"
-                              >
-                                <Download className="w-3.5 h-3.5 text-[#FFD21A]" />
-                                <span>Download</span>
-                              </a>
+                              </div>
                             </div>
+                          );
+                        })()
+                      ) : !failedImages[post.id] ? (
+                        <div
+                          onClick={() =>
+                            setActiveLightboxImage(
+                              getMediaUrl(post.image_url) ?? null
+                            )
+                          }
+                          className="relative rounded-2xl overflow-hidden border border-[#EAE4F7] bg-[#FAF9FD] my-2 cursor-pointer group hover:opacity-95 transition-all flex items-center justify-center p-1"
+                        >
+                          <img
+                            src={getMediaUrl(post.image_url)}
+                            alt="Post attachment"
+                            className="w-auto max-w-full max-h-[360px] sm:max-h-[400px] object-contain rounded-xl shadow-xs"
+                            loading="lazy"
+                            onError={() => {
+                              setFailedImages((prev) => ({
+                                ...prev,
+                                [post.id]: true,
+                              }));
+                            }}
+                          />
+                          <div className="absolute inset-0 bg-black/0 group-hover:bg-black/15 transition-colors flex items-center justify-center pointer-events-none">
+                            <span className="opacity-0 group-hover:opacity-100 bg-[#1E2746]/90 text-white text-[11px] font-bold px-3.5 py-1.5 rounded-full backdrop-blur-md shadow-lg transition-opacity flex items-center gap-1.5">
+                              <Maximize2 className="w-3.5 h-3.5 text-[#FFD21A]" />{" "}
+                              Click to view full image
+                            </span>
                           </div>
-                        ) : !failedImages[post.id] ? (
-                          <div
-                            onClick={() =>
-                              setActiveLightboxImage(
-                                getMediaUrl(post.image_url) ?? null
-                              )
-                            }
-                            className="relative rounded-2xl overflow-hidden border border-[#EAE4F7] bg-[#FAF9FD] my-2 cursor-pointer group hover:opacity-95 transition-all flex items-center justify-center p-1"
-                          >
-                            <img
-                              src={getMediaUrl(post.image_url)}
-                              alt="Post attachment"
-                              className="w-auto max-w-full max-h-[360px] sm:max-h-[400px] object-contain rounded-xl shadow-xs"
-                              loading="lazy"
-                              onError={() => {
-                                setFailedImages((prev) => ({
-                                  ...prev,
-                                  [post.id]: true,
-                                }));
-                              }}
-                            />
-                            <div className="absolute inset-0 bg-black/0 group-hover:bg-black/15 transition-colors flex items-center justify-center pointer-events-none">
-                              <span className="opacity-0 group-hover:opacity-100 bg-[#1E2746]/90 text-white text-[11px] font-bold px-3.5 py-1.5 rounded-full backdrop-blur-md shadow-lg transition-opacity flex items-center gap-1.5">
-                                <Maximize2 className="w-3.5 h-3.5 text-[#FFD21A]" />{" "}
-                                Click to view full image
+                        </div>
+                      ) : (
+                        <div className="my-2 p-3.5 rounded-2xl bg-[#FAF9FD] border border-[#EAE4F7] flex items-center justify-between gap-3 shadow-xs">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="w-9 h-9 rounded-xl bg-[#4B63D2]/10 text-[#4B63D2] flex items-center justify-center shrink-0">
+                              <ImageIcon className="w-5 h-5 text-[#4B63D2]" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-[#1E2746] truncate">
+                                {getFileName(post.image_url)}
+                              </p>
+                              <span className="text-[10px] font-semibold text-[#5851A4]">
+                                Image Attachment
                               </span>
                             </div>
                           </div>
-                        ) : (
-                          <div className="my-2 p-3.5 rounded-2xl bg-[#FAF9FD] border border-[#EAE4F7] flex items-center justify-between gap-3 shadow-xs">
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <div className="w-9 h-9 rounded-xl bg-[#4B63D2]/10 text-[#4B63D2] flex items-center justify-center shrink-0">
-                                <ImageIcon className="w-5 h-5 text-[#4B63D2]" />
-                              </div>
-                              <div className="min-w-0">
-                                <p className="text-xs font-bold text-[#1E2746] truncate">
-                                  {getFileName(post.image_url)}
-                                </p>
-                                <span className="text-[10px] font-semibold text-[#5851A4]">
-                                  Image Attachment
-                                </span>
-                              </div>
-                            </div>
-                            <a
-                              href={getMediaUrl(post.image_url)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="px-3.5 py-1.5 bg-[#4B63D2] hover:bg-[#3E53BE] text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center gap-1.5 shrink-0"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>View</span>
-                            </a>
-                          </div>
-                        ))}
-
-                      {/* Card Actions: Likes, Comments, Bookmark, Send to Chat & Share */}
-                      <div className="flex items-center justify-between border-t border-[#EAE4F7] pt-3.5 text-xs font-semibold flex-wrap gap-2">
-                        <div className="flex items-center gap-1 sm:gap-2 flex-wrap">
-                          {/* Like Button */}
-                          <button
-                            onClick={() =>
-                              handleLikeToggle(post.id, post.is_liked)
-                            }
-                            className={`flex items-center gap-1.5 transition-colors duration-200 py-1.5 px-3 rounded-xl hover:bg-[#FAF9FD] cursor-pointer ${
-                              post.is_liked
-                                ? "text-rose-500 font-bold bg-rose-50"
-                                : "text-[#5851A4] hover:text-[#1E2746]"
-                            }`}
+                          <a
+                            href={getMediaUrl(post.image_url)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-3.5 py-1.5 bg-[#4B63D2] hover:bg-[#3E53BE] text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center gap-1.5 shrink-0"
                           >
-                            <Heart
-                              className={`w-4 h-4 ${
-                                post.is_liked
-                                  ? "fill-rose-500 text-rose-500"
-                                  : ""
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>View</span>
+                          </a>
+                        </div>
+                      ))}
+
+                    {/* Card Actions: Likes, Comments, Bookmark, Send to Chat & Share */}
+                    <div className="flex items-center justify-between border-t border-[#EAE4F7] pt-3.5 text-xs font-semibold flex-wrap gap-2">
+                      <div className="flex items-center gap-1 sm:gap-2 flex-wrap">
+                        {/* Like Button */}
+                        <button
+                          onClick={() =>
+                            handleLikeToggle(post.id, post.is_liked)
+                          }
+                          className={`flex items-center gap-1.5 transition-colors duration-200 py-1.5 px-3 rounded-xl hover:bg-[#FAF9FD] cursor-pointer ${post.is_liked
+                              ? "text-rose-500 font-bold bg-rose-50"
+                              : "text-[#5851A4] hover:text-[#1E2746]"
+                            }`}
+                        >
+                          <Heart
+                            className={`w-4 h-4 ${post.is_liked
+                                ? "fill-rose-500 text-rose-500"
+                                : ""
                               }`}
-                            />
-                            <span>
-                              {post.likes_count}{" "}
-                              {post.likes_count === 1 ? "Like" : "Likes"}
-                            </span>
-                          </button>
+                          />
+                          <span>
+                            {post.likes_count}{" "}
+                            {post.likes_count === 1 ? "Like" : "Likes"}
+                          </span>
+                        </button>
 
-                          {/* Comment Toggle Button */}
-                          <button
-                            onClick={() => handleSelectPostComments(post.id)}
-                            className={`flex items-center gap-1.5 transition-colors duration-200 py-1.5 px-3 rounded-xl hover:bg-[#FAF9FD] cursor-pointer ${
-                              activeCommentPostId === post.id
-                                ? "text-[#4B63D2] font-bold bg-[#4B63D2]/15 ring-1 ring-[#4B63D2]/30"
-                                : "text-[#5851A4] hover:text-[#1E2746]"
+                        {/* Comment Toggle Button */}
+                        <button
+                          onClick={() => handleSelectPostComments(post.id)}
+                          className={`flex items-center gap-1.5 transition-colors duration-200 py-1.5 px-3 rounded-xl hover:bg-[#FAF9FD] cursor-pointer ${activeCommentPostId === post.id
+                              ? "text-[#4B63D2] font-bold bg-[#4B63D2]/15 ring-1 ring-[#4B63D2]/30"
+                              : "text-[#5851A4] hover:text-[#1E2746]"
                             }`}
-                          >
-                            <MessageSquare className="w-4 h-4" />
-                            <span>
-                              {post.comments_count}{" "}
-                              {post.comments_count === 1
-                                ? "Comment"
-                                : "Comments"}
-                            </span>
-                          </button>
-                        </div>
-
-                        <div className="flex items-center gap-1 flex-wrap">
-                          {/* Bookmark Button */}
-                          <button
-                            onClick={() => handleToggleBookmark(post.id)}
-                            title={isSaved ? "Saved" : "Save post"}
-                            className={`flex items-center gap-1 py-1.5 px-2.5 rounded-xl transition-all cursor-pointer ${
-                              isSaved
-                                ? "text-[#4B63D2] font-bold bg-[#4B63D2]/10"
-                                : "text-[#5851A4] hover:text-[#4B63D2] hover:bg-[#FAF9FD]"
-                            }`}
-                          >
-                            {isSaved ? (
-                              <BookmarkCheck className="w-4 h-4 fill-[#4B63D2] text-[#4B63D2]" />
-                            ) : (
-                              <Bookmark className="w-4 h-4" />
-                            )}
-                            <span className="hidden sm:inline">
-                              {isSaved ? "Saved" : "Save"}
-                            </span>
-                          </button>
-
-                          {/* Send in Chat Button */}
-                          <button
-                            onClick={() => handleOpenSendToChat(post)}
-                            title="Send post directly in Messages"
-                            className="flex items-center gap-1 text-[#5851A4] hover:text-[#4B63D2] font-bold py-1.5 px-2.5 rounded-xl hover:bg-[#FAF9FD] transition-all cursor-pointer"
-                          >
-                            <MessageCircle className="w-4 h-4 text-[#4B63D2]" />
-                            <span className="hidden sm:inline">
-                              Send in Chat
-                            </span>
-                          </button>
-
-                          {/* Copy Link / Share Button */}
-                          <button
-                            onClick={() => handleSharePost(post)}
-                            className="flex items-center gap-1 text-[#5851A4] hover:text-[#4B63D2] font-bold py-1.5 px-2.5 rounded-xl hover:bg-[#FAF9FD] transition-all cursor-pointer relative"
-                          >
-                            {copiedPostId === post.id ? (
-                              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                            ) : (
-                              <Share2 className="w-3.5 h-3.5" />
-                            )}
-                            <span>Share</span>
-                            {copiedPostId === post.id && (
-                              <span className="absolute -top-7 right-0 bg-[#1E2746] text-white text-[10px] font-bold px-2 py-0.5 rounded-lg whitespace-nowrap shadow-md">
-                                Link Copied!
-                              </span>
-                            )}
-                          </button>
-                        </div>
+                        >
+                          <MessageSquare className="w-4 h-4" />
+                          <span>
+                            {post.comments_count}{" "}
+                            {post.comments_count === 1
+                              ? "Comment"
+                              : "Comments"}
+                          </span>
+                        </button>
                       </div>
-                    </article>
-                  );
-                })}
+
+                      <div className="flex items-center gap-1 flex-wrap">
+                        {/* Bookmark Button */}
+                        <button
+                          onClick={() => handleToggleBookmark(post.id)}
+                          title={isSaved ? "Saved" : "Save post"}
+                          className={`flex items-center gap-1 py-1.5 px-2.5 rounded-xl transition-all cursor-pointer ${isSaved
+                              ? "text-[#4B63D2] font-bold bg-[#4B63D2]/10"
+                              : "text-[#5851A4] hover:text-[#4B63D2] hover:bg-[#FAF9FD]"
+                            }`}
+                        >
+                          {isSaved ? (
+                            <BookmarkCheck className="w-4 h-4 fill-[#4B63D2] text-[#4B63D2]" />
+                          ) : (
+                            <Bookmark className="w-4 h-4" />
+                          )}
+                          <span className="hidden sm:inline">
+                            {isSaved ? "Saved" : "Save"}
+                          </span>
+                        </button>
+
+                        {/* Send in Chat Button */}
+                        <button
+                          onClick={() => handleOpenSendToChat(post)}
+                          title="Send post directly in Messages"
+                          className="flex items-center gap-1 text-[#5851A4] hover:text-[#4B63D2] font-bold py-1.5 px-2.5 rounded-xl hover:bg-[#FAF9FD] transition-all cursor-pointer"
+                        >
+                          <MessageCircle className="w-4 h-4 text-[#4B63D2]" />
+                          <span className="hidden sm:inline">
+                            Send in Chat
+                          </span>
+                        </button>
+
+                        {/* Copy Link / Share Button */}
+                        <button
+                          onClick={() => handleSharePost(post)}
+                          className="flex items-center gap-1 text-[#5851A4] hover:text-[#4B63D2] font-bold py-1.5 px-2.5 rounded-xl hover:bg-[#FAF9FD] transition-all cursor-pointer relative"
+                        >
+                          {copiedPostId === post.id ? (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                          ) : (
+                            <Share2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>Share</span>
+                          {copiedPostId === post.id && (
+                            <span className="absolute -top-7 right-0 bg-[#1E2746] text-white text-[10px] font-bold px-2 py-0.5 rounded-lg whitespace-nowrap shadow-md">
+                              Link Copied!
+                            </span>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
 
               {/* Observer Sentinel Element for Infinite Scroll */}
               {hasMore && (
@@ -1444,7 +1779,15 @@ export default function Feed() {
               )}
             </div>
           )}
+          </div>
         </div>
+
+        {/* Right Fixed Campus Ties Discovery Sidebar (Desktop, hides cleanly when comment drawer opens) */}
+        {!activeCommentPostId && (
+          <div className="hidden lg:block w-80 xl:w-[340px] shrink-0 lg:h-full lg:overflow-y-auto no-scrollbar pb-4">
+            <TiesRecommendations />
+          </div>
+        )}
 
         {/* ========================================================================= */}
         {/* ATTACHED SLIDING COMMENT PANEL (Attached to right border of feed)         */}
@@ -1453,11 +1796,10 @@ export default function Feed() {
           <>
             {/* Desktop Attached Right-Hand Panel with Smooth Premium Transition */}
             <div
-              className={`hidden lg:block shrink-0 sticky top-24 z-20 transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] overflow-hidden ${
-                activeCommentPostId
+              className={`hidden lg:block shrink-0 sticky top-24 z-20 transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] overflow-hidden ${activeCommentPostId
                   ? "w-[380px] xl:w-[420px] opacity-100 translate-x-0 ml-4 lg:ml-6"
                   : "w-0 opacity-0 translate-x-8 ml-0 pointer-events-none"
-              }`}
+                }`}
             >
               <aside className="w-[380px] xl:w-[420px] bg-white dark:bg-[#111827] border border-[#EAE4F7] dark:border-[#1F2937] rounded-3xl shadow-xl flex flex-col h-[calc(100vh-220px)] max-h-[calc(100dvh-220px)] min-h-[380px] overflow-hidden">
                 {/* Header */}
@@ -1550,14 +1892,14 @@ export default function Feed() {
                             {(isSuperAdminOrAdmin ||
                               comment.author_id === currentUser?.id ||
                               displayCommentPost.author_id === currentUser?.id) && (
-                              <button
-                                onClick={() => handleDeleteComment(displayCommentPost.id, comment.id)}
-                                title="Delete comment"
-                                className="opacity-0 group-hover:opacity-100 text-[#9188BE] hover:text-rose-600 transition-all p-0.5 cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
+                                <button
+                                  onClick={() => handleDeleteComment(displayCommentPost.id, comment.id)}
+                                  title="Delete comment"
+                                  className="opacity-0 group-hover:opacity-100 text-[#9188BE] hover:text-rose-600 transition-all p-0.5 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                           </div>
                         </div>
                         <p className="text-[#1E2746] dark:text-[#F1F5F9] leading-relaxed break-words font-medium pl-8">
@@ -1806,8 +2148,8 @@ export default function Feed() {
                         const name = c.is_group
                           ? c.name || "Group"
                           : c.participants?.find(
-                              (p) => p.user_id !== currentUser?.id
-                            )?.user?.email || "";
+                            (p) => p.user_id !== currentUser?.id
+                          )?.user?.email || "";
                         return name
                           .toLowerCase()
                           .includes(chatRecipientSearch.toLowerCase());
@@ -1816,9 +2158,9 @@ export default function Feed() {
                         const title = conv.is_group
                           ? conv.name || `Group #${conv.id}`
                           : conv.participants?.find(
-                              (p) => p.user_id !== currentUser?.id
-                            )?.user?.email.split("@")[0] ||
-                            `Chat #${conv.id}`;
+                            (p) => p.user_id !== currentUser?.id
+                          )?.user?.email.split("@")[0] ||
+                          `Chat #${conv.id}`;
                         const isSending = sendingToChatId === conv.id;
 
                         return (
@@ -2002,11 +2344,10 @@ export default function Feed() {
                   ].map((category) => (
                     <label
                       key={category}
-                      className={`flex items-center gap-3 p-3 rounded-xl border text-xs font-semibold cursor-pointer transition-all ${
-                        reportCategory === category
+                      className={`flex items-center gap-3 p-3 rounded-xl border text-xs font-semibold cursor-pointer transition-all ${reportCategory === category
                           ? "bg-amber-50/60 dark:bg-amber-950/20 border-amber-300 text-amber-900 dark:text-amber-200 shadow-xs"
                           : "bg-white dark:bg-slate-800 border-[#EAE4F7] dark:border-slate-700 text-[#1E2746] dark:text-slate-300 hover:border-amber-200"
-                      }`}
+                        }`}
                     >
                       <input
                         type="radio"
@@ -2091,16 +2432,19 @@ export default function Feed() {
               </div>
 
               <div className="flex items-center gap-2">
-                <a
-                  href={activePdfModalUrl.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  download={activePdfModalUrl.name}
+                <button
+                  type="button"
+                  onClick={() =>
+                    triggerDirectDownload(
+                      activePdfModalUrl.url,
+                      activePdfModalUrl.downloadName
+                    )
+                  }
                   className="px-3.5 py-1.5 bg-[#4B63D2] hover:bg-[#3E53BE] text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center gap-1.5 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Download</span>
-                </a>
+                </button>
                 <button
                   type="button"
                   onClick={() => setActivePdfModalUrl(null)}
@@ -2111,12 +2455,13 @@ export default function Feed() {
               </div>
             </div>
 
-            {/* Modal Content: Embedded PDF iframe */}
-            <div className="flex-1 w-full bg-slate-100 relative">
-              <iframe
-                src={activePdfModalUrl.url}
+            {/* Modal Content: Crisp In-App PDF Canvas Viewer */}
+            <div className="flex-1 w-full bg-[#F3F1FA] relative overflow-hidden">
+              <InlinePdfViewer
+                url={activePdfModalUrl.url}
                 title={activePdfModalUrl.name}
-                className="w-full h-full border-none"
+                downloadName={activePdfModalUrl.downloadName}
+                variant="modal"
               />
             </div>
           </div>
